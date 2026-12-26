@@ -1,4 +1,4 @@
-Dexterity v1.2  -  Fisch auto fish, by elderclock
+Dexterity v1.3  -  Fisch auto fish, by elderclock
 =================================================
 
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
@@ -52,6 +52,12 @@ Ease of use (Tuning > Ease of use)
   - Webhook alert if the Roblox window closes while fishing.
   - Settings file: export / import your settings (the webhook URL is never included).
 
+Auto Angler (the Angler tab)
+  Does the Angler's fish quests one after another with fish that are already in your bag.
+  Stand right next to an Angler so that "E Talk" shows, then press Start. F7 stops it.
+  Only plain fish are handed in unless you allow special ones (shiny, big, mutated). It stops
+  and names the fish when you don't have it. Needs Windows' own text reader (English).
+
 Auto Appraise (Appraise Anywhere gamepass)
   Home > Auto Appraise. Open your inventory with the fish selected, then point out the
   Appraise button (and the Yes button if a pop-up asks) by pressing Set and hovering over it
@@ -79,7 +85,7 @@ Themes
   editor themes. Tuning > Theme image lets you put your own picture on a theme.
 
 Sharing
-  Share Dexterity_v1.2.zip (the exe + this readme). Don't share the files that appear next to
+  Share Dexterity_v1.3.zip (the exe + this readme). Don't share the files that appear next to
   the exe after you use it: fischmacro_ui.json holds your webhook URL, fisch_debug has
   screenshots of your game, theme_images has your pictures.
 

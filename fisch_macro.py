@@ -1,5 +1,5 @@
 """
-Dexterity v1.2  -  Fisch auto fish, by elderclock
+Dexterity v1.3  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -44,6 +44,7 @@ import customtkinter as ctk
 
 from autofisch.config import AppConfig, RoiConfig
 from autofisch.engine import FischEngine
+from autofisch.angler import AutoAngler
 from autofisch.appraise import AutoAppraiser, to_rel
 from autofisch.state_machine import BotState, FishingBot
 from autofisch.win32_utils import (
@@ -59,7 +60,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.2"
+VERSION = "1.3"
 AUTHOR = "elderclock"
 
 BASE_DIR = Path(os.path.dirname(sys.executable if getattr(sys, "frozen", False)
@@ -426,6 +427,12 @@ def nav_icon(name, color, size=18):
             line((22, 98), (96, 28), (170, 98))
             line((44, 90), (44, 166), (148, 166), (148, 90))
             line((96, 166), (96, 122))
+        elif name == "Angler":                    # a fish hook
+            ring(118, 34, 16)
+            line((118, 52), (118, 122))
+            d.arc((34, 76, 127, 169), 0, 180, fill=ink, width=w)
+            line((43, 122), (43, 92))
+            line((43, 92), (66, 112))
         elif name == "Setup":
             ring(96, 96, 78)
             line((60, 98), (86, 124), (134, 72))
@@ -682,7 +689,8 @@ class App:
 
         self.bot = self.make_bot()
         self.hotkeys = HotkeyPoller((VK_F6, VK_F7)) if IS_WIN else None
-        self.appraiser = None
+        self.appraiser = self.angler = None
+        self._angler_on = False
         self.appr_win = None
         self.started_at = None
         self.starting = 0
@@ -928,7 +936,7 @@ class App:
         ctk.CTkLabel(words, text=fl.get("tag", f"AUTO FISH  v{VERSION}"), font=F(10, "bold"),
                      text_color=C["muted"]).pack(anchor="w")
         self.nav = {}
-        icons = ("Home", "Setup", "Tuning", "Log", "Credits")
+        icons = ("Home", "Angler", "Setup", "Tuning", "Log", "Credits")
         if not fl.get("cam_map"):
             ctk.CTkFrame(side, fg_color=C["border"], height=1).pack(fill="x", padx=18, pady=(16, 10))
         for name in (icons if not fl.get("cam_map") else ()):
@@ -974,7 +982,7 @@ class App:
         self.logbox = self.check_lbl = self.report_box = None      # made with their pages
         self._viz_key = None
         self.pages = Pages({n: ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0) for n in icons},
-                           {"Home": self.build_home, "Setup": self.build_setup, "Tuning": self.build_tuning,
+                           {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup, "Tuning": self.build_tuning,
                             "Log": self.build_log, "Credits": self.build_credits})
         self.pages["Home"]
         self.build_hud()
@@ -996,7 +1004,7 @@ class App:
 
     # ----------------------------------------------------------------- security-cam sidebar
     CAMS = (("Home", "01", "OFFICE"), ("Setup", "02", "SETUP"), ("Tuning", "03", "TUNING"),
-            ("Log", "04", "LOG ROOM"), ("Credits", "05", "CREDITS"))
+            ("Log", "04", "LOG ROOM"), ("Credits", "05", "CREDITS"), ("Angler", "06", "ANGLER"))
 
     def build_cam_side(self, side):
         bg = C["card"]
@@ -1014,7 +1022,8 @@ class App:
 
     def _cam_nodes(self):
         # page -> circle centre on the map
-        return {"Home": (148, 44), "Setup": (52, 92), "Tuning": (146, 132), "Log": (54, 200), "Credits": (148, 222)}
+        return {"Home": (148, 44), "Setup": (52, 92), "Tuning": (146, 132), "Log": (54, 200), "Credits": (148, 222),
+                "Angler": (48, 28)}
 
     def _draw_cam_map(self):
         c = self.cam
@@ -1023,7 +1032,7 @@ class App:
         lw = 3
         # floor plan (rooms + corridors)
         rooms = ((96, 14, 196, 76), (8, 56, 96, 128), (100, 98, 196, 168), (8, 160, 96, 240),
-                 (100, 186, 196, 256))
+                 (100, 186, 196, 256), (8, 6, 88, 50))
         for (x0, y0, x1, y1) in rooms:
             c.create_rectangle(x0, y0, x1, y1, outline=wall, width=lw)
         for (x0, y0, x1, y1) in ((96, 40, 96, 52), (96, 120, 100, 120), (60, 128, 60, 160),
@@ -1310,6 +1319,80 @@ class App:
                               "Home page should show your bar and the fish."),
                      text_color=C["muted"], font=F(11), justify="left", wraplength=600
                      ).pack(anchor="w", padx=14, pady=(10, 12))
+
+    # ----------------------------------------------------------------- Angler
+    def build_angler(self, page):
+        self.page_title(page, "Auto Angler", "Does the Angler's fish quests for you, one after another.")
+        cfg = self.ui.setdefault("angler", {})
+        f = self.scroll(page)
+        f.pack(fill="both", expand=True)
+        self.header(f, "HOW IT WORKS")
+        ctk.CTkLabel(f, text=("1. Catch some fish first: it hands in fish that are already in your bag.\n"
+                              "2. Stand right next to an Angler, so that \"E Talk\" shows.\n"
+                              "3. Press Start and leave the mouse alone. F7 stops it any time.\n"
+                              "It takes the quest, finds the fish, hands it in and waits for the next one (about 2 min)."),
+                     text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=14)
+        self.header(f, "OPTIONS")
+        r = self.row(f, "How many quests", "0 = keep going until you stop it. If you don't have the fish, it stops and tells you which one")
+        nv = tk.StringVar(value=str(cfg.get("count", 0)))
+        ctk.CTkEntry(r, textvariable=nv, width=70, fg_color=C["card2"], border_color=C["border"],
+                     text_color=C["text"], font=F(12)).pack(side="right")
+        self.switch(f, "Also hand in special fish", lambda: cfg.get("special", False),
+                    lambda v: cfg.__setitem__("special", bool(v)),
+                    "Off: only plain fish are used, never shiny, big or mutated ones")
+        yield
+        self.angler_btn = ctk.CTkButton(f, text="\u25B6  Start Auto Angler", height=44, fg_color=C["accent"],
+                                        hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"),
+                                        command=lambda: self.toggle_angler(nv.get()))
+        self.angler_btn.pack(fill="x", padx=14, pady=(16, 6))
+        self.angler_lbl = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12), justify="left", wraplength=600)
+        self.angler_lbl.pack(anchor="w", padx=14, pady=(0, 12))
+        self._angler_tick(self.angler_btn, self.angler_lbl)
+
+    def _angler_tick(self, btn, lbl):
+        if not btn.winfo_exists():                 # the theme was changed: a new page has its own
+            return
+        a = self.angler
+        if a is not None:
+            on = a.running
+            if self._angler_on and not on:
+                self._angler_on = False
+                self.root.attributes("-topmost", self.ui["topmost"] and not self.bot.is_running)
+                if not self.bot.is_running and not a._stop.is_set():      # it ended by itself: show why
+                    self.show("Angler")
+                    self.root.lift()
+                    self.root.bell()
+            text = "\u25A0  Stop  (F7)" if on else "\u25B6  Start Auto Angler"
+            if btn.cget("text") != text:
+                btn.configure(text=text)
+            text = f"{a.message}\nQuests done: {a.done}" + (f" / {a.count}" if a.count else "")
+            if lbl.cget("text") != text:
+                lbl.configure(text=text, text_color=C["amber"] if a.missing and not on else C["text"])
+        self.root.after(300, lambda: self._angler_tick(btn, lbl))
+
+    def toggle_angler(self, count="0"):
+        if self.angler is not None and self.angler.running:
+            self.angler.stop()
+            return
+        try:
+            n = int(str(count).strip() or 0)
+            if not 0 <= n <= 9999:
+                raise ValueError
+        except ValueError:
+            self.angler_lbl.configure(text="How many quests must be a number.", text_color=C["red"])
+            return
+        cfg = self.ui.setdefault("angler", {})
+        cfg["count"] = n
+        self.save()
+        self.stop()                                # never two things clicking at once
+        if self.appraiser is not None:
+            self.appraiser.stop()
+        self.angler = AutoAngler(n, cfg.get("special", False), lambda m: self.root.after(0, lambda: self.log(m)))
+        self.root.attributes("-topmost", False)    # this window must not cover the Angler's words
+        self.angler.start()
+        self.root.lower()
+        self._angler_on = True
+        self.log("Auto angler: started, F7 to stop")
 
     # ----------------------------------------------------------------- Tuning
     def build_tuning(self, page):
@@ -1655,6 +1738,8 @@ class App:
                 prog.configure(text="Set the Appraise button first.", text_color=C["red"])
                 return
             self.stop()                    # fishing, a countdown or an equip: never both at once
+            if self.angler is not None:
+                self.angler.stop()
             try:
                 n, d = max(1, int(nv.get())), max(0.8, float(dv.get()))
                 if not 0.8 <= float(dv.get() or 0) + 0.8 <= 3600:
@@ -1989,8 +2074,9 @@ class App:
             return
         self.save()
         self.stop()                    # preview, an old countdown or an old equip
-        if self.appraiser is not None:
-            self.appraiser.stop()
+        for tool in (self.appraiser, self.angler):
+            if tool is not None:
+                tool.stop()
         self.starting = 3
         self.countdown()
 
@@ -2542,12 +2628,15 @@ class App:
         try:
             if self.hotkeys is not None:
                 for vk in self.hotkeys.poll():
-                    if vk == VK_F6:
+                    if vk == VK_F6 and self.angler is not None and self.angler.running:
+                        self.angler.stop()
+                    elif vk == VK_F6:
                         self.toggle()
                     elif vk == VK_F7:
                         self.stop()
-                        if self.appraiser is not None:
-                            self.appraiser.stop()
+                        for tool in (self.appraiser, self.angler):
+                            if tool is not None:
+                                tool.stop()
         except Exception:
             pass
         low = bool(getattr(self.cfg, "low_perf", False))
@@ -2700,8 +2789,9 @@ class App:
 
     def close(self):
         try:
-            if self.appraiser is not None:
-                self.appraiser.stop()
+            for tool in (self.appraiser, self.angler):
+                if tool is not None:
+                    tool.stop()
             if self._equip_eng is not None:
                 self._equip_eng._stop.set()
             self.bot.stop()

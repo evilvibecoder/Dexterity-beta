@@ -178,6 +178,25 @@ def stub(app):
 TESTS = []
 def test(f): TESTS.append(f); return f
 
+@test
+def auto_angler_tab():
+    app = mk(); app.show("Angler"); made = []
+    class Fake:
+        def __init__(s, n, special, log): s.count, s.special, s.done, s.message, s.running, s.missing, s._stop = n, special, 0, "Talking", False, False, threading.Event(); made.append(s)
+        def start(s): s.running = True
+        def stop(s): s.running = False
+    old, fm.AutoAngler = fm.AutoAngler, Fake
+    try:
+        app.toggle_angler("abc"); check("count must be a number", not made and "number" in app.angler_lbl.cget("text"))
+        app.toggle_angler("3"); check("starts", made[0].running and made[0].count == 3 and made[0].special is False)
+        app.toggle_angler("3"); check("same button stops", len(made) == 1 and not made[0].running)
+        app.show("Home"); app.toggle_angler("1"); made[-1].running, made[-1].missing = False, True; app._angler_tick(app.angler_btn, app.angler_lbl)
+        check("shows why it ended", app.page == "Angler" and app.angler_lbl.cget("text_color") == fm.C["amber"]); del made[1]
+        app.toggle_angler("0"); app.start(); check("fishing stops the angler", not made[1].running); app.stop()
+        app.set_theme("Nord"); app.show("Angler"); check("survives a theme change", app.page == "Angler" and app.angler_btn.winfo_exists())
+    finally:
+        fm.AutoAngler = old
+
 # ================================================================ 1 themes
 @test
 def themes_pages():
@@ -185,7 +204,7 @@ def themes_pages():
     n0 = len(ERRS); low = []
     for name in fm.THEMES:
         app.ui["theme"] = name; app.rebuild()
-        for p in ("Home", "Setup", "Tuning", "Log", "Credits"):
+        for p in ("Home", "Angler", "Setup", "Tuning", "Log", "Credits"):
             app.show(p); app._tick_ui(); app.root.update_idletasks()
             if app.page != p: check(f"show {p}", False)
         C = fm.C
@@ -274,7 +293,7 @@ def preset_turns_on_auto_equip():
 def pages_on_demand():
     """Pages are built when first needed; everything must work before and after that."""
     app = mk(); stub(app); n0 = len(ERRS)
-    check("only Home is built at start", set(app.pages.todo) == {"Setup", "Tuning", "Log", "Credits"}, app.pages.todo)
+    check("only Home is built at start", set(app.pages.todo) == {"Angler", "Setup", "Tuning", "Log", "Credits"}, app.pages.todo)
     app.log("Catch #1"); app._tick_ui(); app.set_style("Aggressive (fast fish)"); app.set_rod("Kraken Rod"); app.run_setup_check()
     T = app.pages["Tuning"]; check("Tuning shows what was set earlier", abs(app.sliders["kp"][0].get() - app.cfg.kp) < .06 and abs(app.sliders["wait_timeout_sec"][0].get() - app.cfg.wait_timeout_sec) < 1)
     app.show("Log"); check("earlier log lines are there", "Catch #1" in app.logbox.get("1.0", "end"))
