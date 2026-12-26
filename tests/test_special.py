@@ -777,6 +777,105 @@ def test_harpoon_aim_leaves_the_fish_room_and_brakes_early():
             assert t - .2 < fish < t + .2, (fish, ex, t)
 
 
+def test_halibut_end_of_the_track_is_not_the_fish():
+    """Live (a 72 streak): flames hid the harpoon at night and the dark end of the track passed for it."""
+    from autofisch.halibut import HalibutVision
+    v, img = HalibutVision(), _raw("night")
+    for _ in range(10):
+        assert abs(v.analyze(img, 2560, 1369, 614, 107).det.fish_x - .5) < .01
+    y0, y1 = v._lock_rows[0] - 107, v._lock_rows[1] - 107
+    img[y0 - 5:y0 + 30, 655:680] = (255, 150, 40)
+    for _ in range(80):
+        r = v.analyze(img, 2560, 1369, 614, 107)
+        assert r.present and abs(r.det.fish_x - .5) < .02, r.det
+
+
+def test_halibut_follows_a_reel_that_jumps_up():
+    """Live: a hit moves the whole reel 8 rows up; the macro lost it there and let go."""
+    from autofisch.halibut import HalibutVision
+    for a, b, fish in (("bump_a", "bump_b", .506), ("bump_c", "bump_d", .129)):
+        v = HalibutVision()
+        assert v.analyze(_raw(a), 2560, 1369, 614, 107).present
+        v._last_pill_cx = 157 + fish * 1018                  # the fish swam there in between
+        for i in range(30):
+            r = v.analyze(_raw(b), 2560, 1369, 614, 107)
+            assert r.present and abs(r.det.fish_x - fish) < .01, (b, i, r.reason, r.det)
+
+
+def test_halibut_bar_does_not_blink_away():
+    """Live: something bright on the track read as the bar for a few frames, far from it."""
+    from autofisch.halibut import HalibutVision
+    img = _raw("bump_a")
+    v = HalibutVision()
+    for _ in range(5):
+        r = v.analyze(img, 2560, 1369, 614, 107)
+    bar, w = r.det.bar_center, r.det.bar_width
+    v._bar = (bar - .3, 0)                                  # as if it had been elsewhere until now
+    seen = [v.analyze(img, 2560, 1369, 614, 107).det.bar_center for _ in range(8)]
+    assert all(abs(c - (bar - .3)) < .01 for c in seen[:3]), seen
+    assert abs(seen[-1] - bar) < .01, seen                   # it stays there: believe it
+    v.reset()
+    assert v.width is None                                  # the next fish may come with another bar
+
+
+def test_cast_meter_over_snow_and_under_a_name():
+    """Live: the empty part is see-through; over sunlit snow it read as full and every cast let go
+    early. A name tag's shadow dims the real fill about as much: that one still counts."""
+    from autofisch.castmeter import CastMeter
+    for name, fill in (("cast_snow", .71), ("cast_text", .87)):
+        img, m = _raw(name), CastMeter()
+        assert m.find(img, 1369) is not None, name
+        assert abs(m.fill(img) - fill) < .02, (name, m.fill(img))
+
+
+def test_far_harpoon_is_fetched_and_the_bar_comes_back():
+    """The bar leaves the fish for a (!) out of reach just for the landing, then returns."""
+    from autofisch.harpoon import HOLD_FRAMED
+    def run(fish, ex, progress=.6):
+        s = HarpoonAim(always_sure=True)
+        s._active, s._hold, s._since, s._last_t, s.progress = ex, HOLD_FRAMED, 0.0, 0.0, progress
+        bar, out = fish, []
+        for i in range(200):
+            t = i * .01
+            if t < .95:
+                s._last_t = t
+            elif t - s._last_t > HOLD_FRAMED:
+                s._active = None
+            want = s.target(fish, bar, .4, t)
+            bar += max(-.012, min(.012, want - bar))
+            out.append((t, bar))
+        return out
+    for fish, ex in ((.3, .85), (.7, .2), (.5, .95)):
+        o = run(fish, ex)
+        assert all(abs(b - ex) < .2 for t, b in o if 1.0 <= t <= 1.5), (fish, ex)        # under it when they land
+        off = [t for t, b in o if abs(b - fish) > .2]
+        assert off and off[0] > .3 and off[-1] < 1.9, (fish, ex, off[:1], off[-1:])      # and back on the fish
+        assert all(abs(b - fish) < .2 for t, b in run(fish, ex, .1)), "nearly lost: stay on the fish"
+
+
+def test_halibut_fade_in_is_not_a_plain_reel():
+    """Live: half faded in, the framed reel passed for a plain one and the lock sat in the wrong place."""
+    from autofisch.halibut import HalibutVision
+    from autofisch import halibut as H
+    img, v = _raw("bump_a"), HalibutVision()
+    orig = H.ReelVision.analyze
+    def ghost(self, *a, **k):
+        r = H.VisionResult(reason="")
+        r.present = True
+        self._lock_rows = (277, 356)
+        return r
+    H.ReelVision.analyze = ghost
+    try:
+        for _ in range(5):
+            assert not v.analyze(np.zeros_like(img) + 90, 2560, 1369, 614, 107).present
+            assert v.lock_band(1369) is None
+        assert v.analyze(img, 2560, 1369, 614, 107).present and v.own
+        v.reset()
+        assert not any(v.analyze(np.zeros_like(img) + 90, 2560, 1369, 614, 107).present for _ in range(40))
+    finally:
+        H.ReelVision.analyze = orig
+
+
 def test_halibut_framed_reel_lets_go():
     from autofisch.halibut import HalibutVision
     img, X = _real("gap", 1920, 1080)

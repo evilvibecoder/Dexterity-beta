@@ -615,7 +615,7 @@ class FischEngine:
                         img_oy = sy
                     recheck = False
                     # Halibut's framed reel: its reader copes with things in front by itself
-                    framed = getattr(vision, "own", False)
+                    framed = getattr(vision, "own", False) or getattr(vision, "framed_seen", False)
                     if state == BotState.REELING and steady is not None and not framed:
                         ro = img_oy - sy
                         if vr.present:
@@ -639,6 +639,7 @@ class FischEngine:
                         vision_relock.reset()
                         if halibut:
                             vision_relock.width = vision.width
+                            vision_relock.framed_seen = vision.framed_seen
                         vr3 = vision_relock.analyze(img3, rw, rh, sx)
                         if vr3.present:
                             if steady is not None and not getattr(vision_relock, "own", False):
@@ -915,6 +916,7 @@ class FischEngine:
                                     if self._debug_saved < 40 and harpoon.confirmed <= 3 and strip is not None:
                                         self._save_debug(strip, "harpoon")
                         if harpoon.active:
+                            harpoon.progress = progress
                             tgt = harpoon.target(det.fish_x, det.bar_center, det.bar_width or 0.3, now)
                             cdet = DetectionResult(active=True, fish_detected=True, bar_detected=True,
                                                    fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,

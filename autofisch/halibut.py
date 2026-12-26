@@ -11,7 +11,7 @@ comes down on it. They only count while the fish is inside the bar.
 """
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -22,7 +22,13 @@ MARK_H = 0.0585             # harpoon length / client height
 HALF_W = 6.36               # half the inside of the track, in harpoon lengths
 DARK = 50                   # brightest channel of the harpoon
 STEP = 0.05                 # the fish never moves further than this between two frames (of the track)
-FAR_FRAMES = 25             # ... unless the marker stays at the new place this long
+FAR_FRAMES = 10             # ... unless the marker stays at the new place this long
+END_GAP = 0.05              # its middle never gets nearer to the track's end (dark lines there)
+SCENE_FRAMES = 8            # a dark upright seen this often beside the fish is scenery
+BAR_STEP = 0.08             # the bar never moves further than this between two frames
+BAR_HOLD = 5                # ... unless it is still over there after this many
+PLAIN_FRAMES = 10           # looks in a row before a reel without the frame is believed
+NEW_WIDTH = 40              # frames in a row with another bar width before believing it
 # half width of the harpoon by height, both in harpoon lengths
 OUT_Y = (0.3, 0.48, 0.5, 0.55, 0.61, 0.64, 0.69, 0.71, 0.76, 0.81, 0.87, 0.94)
 OUT_W = (0.05, 0.05, 0.115, 0.11, 0.075, 0.05, 0.05, 0.15, 0.16, 0.14, 0.09, 0.05)
@@ -34,14 +40,19 @@ class HalibutVision(ReelVision):
     COAST = 90                  # frames the harpoon may be hidden while the frame is still there
 
     def __init__(self, require_dark: bool = True) -> None:
-        self.width: Optional[float] = None      # bar width once seen away from both ends
+        self.framed_seen = False                # this rod draws the framed reel: nothing else is it
+        self._plain = 0                         # times in a row only a plain reel was found
         super().__init__(require_dark)
 
     def reset(self) -> None:
         super().reset()
         self.own = False
+        self.width = None                                  # another bait or rod: another bar
         self._hidden = 0
         self._far: Optional[Tuple[float, int]] = None      # marker far from the fish, frames there
+        self._scene: Dict[int, int] = {}                   # dark uprights seen beside the fish: place, frames
+        self._bar: Optional[Tuple[float, int]] = None      # middle of the bar, frames it has been held
+        self._other: Tuple[float, int] = (0.0, 0)          # another bar width, frames in a row
 
     def analyze(self, img: np.ndarray, client_w: int, client_h: int,
                 region_x: int, row_off: int = 0) -> VisionResult:
@@ -51,7 +62,8 @@ class HalibutVision(ReelVision):
         center = client_w / 2.0 - region_x
         last = VisionResult(reason="no fish marker")
         far = None
-        for p in self._marks(img, client_h, center):
+        marks = self._marks(img, client_h, center)
+        for p in marks:
             if self.own and self._last_pill_cx is not None:
                 gone = abs(p.cx - self._last_pill_cx) / (2.0 * HALF_W * MARK_H * client_h)
                 if gone > STEP + 0.003 * self._hidden and not self._settled(p.cx, client_h):
@@ -61,6 +73,10 @@ class HalibutVision(ReelVision):
             if r.present:
                 self._hidden = 0
                 self._far = None
+                for q in marks:                             # the track's end at night, a post behind it
+                    if abs(q.cx - p.cx) > 0.25 * MARK_H * client_h:
+                        k = int(round(q.cx / 4.0))
+                        self._scene[k] = self._scene.get(k, 0) + 1
                 return self._keep(r, p, row_off)
             last = r
         if far is None:
@@ -83,20 +99,60 @@ class HalibutVision(ReelVision):
                 if r.present:
                     r.det.fish_confidence = 0.5
                     return self._keep(r, p, row_off)
+                r = self._moved(img, client_h, center)
+                if r is not None:
+                    return r
             self._on_miss()
             if self._lock_rows is None:
                 self.own = False
             return last
+        if self.framed_seen:
+            return last
         r = super().analyze(img, client_w, client_h, region_x, row_off)
+        if r.present:
+            # while the framed reel fades in, parts of it can pass for a plain one, and that lock is
+            # in the wrong place: a plain reel has to be all there is for a moment
+            self._plain += 1
+            if self._plain < PLAIN_FRAMES:
+                r.present, r.reason = False, "plain reel? looking again"
+                super().reset()
+        elif self._plain < PLAIN_FRAMES:
+            self._plain = 0
         return r if r.present or r.pill is not None else last
 
     def _settled(self, cx: float, ch: int) -> bool:
         """A marker far from the last place has to stay there for a while to be the fish."""
+        k = int(round(cx / 4.0))
+        if sum(self._scene.get(i, 0) for i in (k - 1, k, k + 1)) >= SCENE_FRAMES:
+            return False                                    # it was there next to the fish: scenery
         a = self._far
         return a is not None and abs(a[0] - cx) <= 0.25 * MARK_H * ch and a[1] >= FAR_FRAMES
 
+    def _moved(self, img: np.ndarray, ch: int, center: float) -> Optional[VisionResult]:
+        """The game bumps the whole reel up or down a little (hits, the end of a catch): find the
+        frame again a few rows away instead of taking the reel for finished."""
+        rows, best = self._lock_rows, None
+        reach = 2.0 * HALF_W * MARK_H * ch * (STEP + 0.003 * self._hidden)
+        for dy in (-3, 3, -6, 6, -9, 9, -12, 12):
+            self._lock_rows = (rows[0] + dy, rows[1] + dy)
+            top, bot = self._lock_rows[0] - self._row_off, self._lock_rows[1] - self._row_off
+            if top < 0 or bot >= img.shape[0]:
+                continue
+            near = [p for p in self._marks(img, ch, center) if abs(p.cx - self._last_pill_cx) <= reach]
+            cx = self._last_pill_cx
+            for p in near[:2] + [Pill(int(round(cx - 3.5)), int(round(cx + 3.5)), top, bot, (20, 15, 24), 0.0)]:
+                r = self._framed(img, p, center)
+                if r.present:
+                    if best is None or r.edge_frac > best[0].edge_frac + 0.02:
+                        best = (r, p)
+                    break
+        self._lock_rows = rows
+        return None if best is None else self._keep(best[0], best[1], self._row_off)
+
     def _keep(self, r: VisionResult, p: Pill, row_off: int) -> VisionResult:
-        self.own = True
+        self.own = self.framed_seen = True
+        self._plain = 0
+        self._bar = r.bar_mid
         self._lock_rows = (p.top + row_off, p.bot + row_off)
         self._lock_cols = r.track_cols
         self._last_pill_cx = p.cx
@@ -208,7 +264,7 @@ class HalibutVision(ReelVision):
         cy = 0.5 * (pill.top + pill.bot) + 0.02 * ph
         half = HALF_W * ph
         tx0, tx1 = int(round(center - half)), int(round(center + half))
-        if tx0 < 0 or tx1 >= w or not tx0 - 6 <= pill.cx <= tx1 + 6:
+        if tx0 < 0 or tx1 >= w or not tx0 + END_GAP * ph <= pill.cx <= tx1 - END_GAP * ph:
             res.reason = "marker outside track area"
             return res
         n = tx1 - tx0 + 1
@@ -221,7 +277,7 @@ class HalibutVision(ReelVision):
             return res
 
         # ---- the frame: a bright line between two dark ones, above and below, all along
-        ok = []
+        ok, shine = [], []
         for s in (-1, 1):
             def pick(a, b):
                 y0, y1 = rows(a, b) if s > 0 else rows(-b, -a)
@@ -233,6 +289,7 @@ class HalibutVision(ReelVision):
             line_in = pick(0.19, 0.265).min(axis=0)
             line_out = pick(0.31, 0.40).min(axis=0)
             ok.append((gold - np.maximum(line_in, line_out) > 0.35 * gold) & (gold > 25))
+            shine.append(gold)
         use = np.ones(n, bool)
         use[:int(0.06 * n)] = use[-int(0.06 * n):] = False           # corner pieces
         use[int(0.42 * n):int(0.58 * n)] = False                      # ornament in the middle
@@ -242,6 +299,12 @@ class HalibutVision(ReelVision):
         res.edge_frac = res.edge_strength = min(ft, fb)
         if min(ft, fb) < 0.6 or ft + fb < 1.4:
             res.reason = f"no frame around the track ({ft:.2f}/{fb:.2f})"
+            return res
+
+        # one of the lines with wood grain below or above it is not a frame: both are about as bright
+        a, b = (float(np.median(g[use])) for g in shine)
+        if min(a, b) < 0.5 * max(a, b):
+            res.reason = f"only one line of the frame ({a:.0f}/{b:.0f})"
             return res
 
         # ---- the bar: go by the rows beside the pattern that runs along the middle
@@ -283,20 +346,37 @@ class HalibutVision(ReelVision):
         if not 0.08 <= wd <= 0.92:
             res.reason = "bar size wrong"
             return res
-        if not at_l and not at_r and (self.width is None or abs(wd - self.width) <= 0.02):
-            self.width = wd if self.width is None else 0.93 * self.width + 0.07 * wd
+        if not at_l and not at_r:
+            if self.width is None or abs(wd - self.width) <= 0.02:
+                self.width = wd if self.width is None else 0.93 * self.width + 0.07 * wd
+                self._other = (0.0, 0)
+            else:                                             # did the bar itself change?
+                self._other = (wd, self._other[1] + 1 if abs(wd - self._other[0]) <= 0.01 else 1)
+                if self._other[1] >= NEW_WIDTH:
+                    self.width, self._other = wd, (0.0, 0)
+        was = self._bar[0] if self.own and self._bar is not None else None
         if self.width is not None and abs(wd - self.width) > max(0.008, 3.0 / n) and self.own:
-            # an edge is hidden (a slash, the harpoon): the bar keeps its size, trust the clearer one
-            dv = np.abs(np.diff(prof.mean(axis=1), prepend=prof[:1].mean()))
+            # an edge is hidden (a slash, the harpoon): the bar keeps its size. The right edge is the
+            # one that leaves the bar near its last place; else trust the clearer one
             size = int(round(self.width * n))
-            sl = dv[max(0, ba - 4):ba + 5].max() if ba > 0 else 0.0
-            sr = dv[max(0, bb - 4):bb + 5].max() if bb < n else 0.0
-            if at_l or sl < sr and not at_r:
-                ba = max(0, bb - size)
-                bb = ba + size                                        # pushed against the left end
+            right = (max(0, bb - size), max(0, bb - size) + size)     # going by its right edge
+            left = (min(n, ba + size) - size, min(n, ba + size))      # ... by its left edge
+            if was is not None:
+                off = [abs((q[0] + q[1]) / (2.0 * n) - was) for q in (left, right)]
+                pick = right if off[1] < off[0] else left
             else:
-                bb = min(n, ba + size)
-                ba = bb - size
+                dv = np.abs(np.diff(prof.mean(axis=1), prepend=prof[:1].mean()))
+                sl = dv[max(0, ba - 4):ba + 5].max() if ba > 0 else 0.0
+                sr = dv[max(0, bb - 4):bb + 5].max() if bb < n else 0.0
+                pick = right if at_l or sl < sr and not at_r else left
+            ba, bb = pick
+        mid, held = (ba + bb) / (2.0 * n), 0
+        if was is not None and abs(mid - was) > BAR_STEP and self._bar[1] < BAR_HOLD and self.width:
+            mid, held = was, self._bar[1] + 1                 # something else for a moment
+            size = int(round(self.width * n))
+            ba = min(max(0, int(round(was * n - 0.5 * size))), n - size)
+            bb = ba + size
+        res.bar_mid = (mid, held)
 
         res.track_cols, res.bar_px = (tx0, tx1), (tx0 + ba, tx0 + bb - 1)
         res.track_rows = (int(round(cy - 0.2625 * ph)), int(round(cy + 0.2625 * ph)))

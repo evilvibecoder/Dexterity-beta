@@ -4,7 +4,7 @@ cd /d "%~dp0"
 title Build Dexterity
 
 rem Builds a folder (Dexterity.exe + _internal) instead of one self-unpacking exe:
-rem one-file PyInstaller builds often get flagged by antivirus as a false positive.
+rem one-file builds often get flagged by antivirus as a false positive. The recipe is Dexterity.spec.
 rem Before a new release, update the version numbers in version_info.txt.
 
 call "%~dp0find_python.bat"
@@ -27,7 +27,7 @@ if errorlevel 1 (
     exit /b
 )
 
-%PYCMD% -m PyInstaller --noconfirm --clean --onedir --noconsole --noupx --version-file version_info.txt --collect-all customtkinter --collect-submodules autofisch --add-data "LICENSE-autofisch.txt;." --add-data "LICENSE.txt;." --add-data "assets;assets" --name Dexterity fisch_macro.py
+%PYCMD% -m PyInstaller --noconfirm --clean Dexterity.spec
 if errorlevel 1 (
     echo Build failed.
     pause

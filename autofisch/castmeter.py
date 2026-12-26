@@ -16,6 +16,9 @@ from typing import Optional, Tuple
 import numpy as np
 
 
+FILL_STEP = 0.8             # rows darker than this part of the fill below them are not fill (unless its colour)
+
+
 class CastMeter:
     def __init__(self) -> None:
         self.box: Optional[Tuple[int, int, int, int]] = None    # x_left, x_right, top, bottom
@@ -230,10 +233,17 @@ class CastMeter:
             foot -= 1
         if not (foot >= 5 and (lum[foot - 5:foot + 1] >= 145).all()):
             foot = n - 1                        # that was no shaded fill
+        # The empty part is see-through: with snow or a white wall behind it, it is as bright as 170.
+        # The fill (~215) is a clear step brighter than that; where a name tag's shadow dims it, it
+        # still has its own slightly warm white (227, 226, 217).
+        red, green, blue = mid[:, 0], mid[:, 1], mid[:, 2]
+        warm = (np.abs(red - green) <= 3) & (red - blue >= 0.02 * red) & (red - blue <= 0.09 * red)
+        ref = 0.0
         for i in range(foot, -1, -1):
-            if bright[i]:
+            if bright[i] and (warm[i] or lum[i] >= FILL_STEP * ref):
                 k = n - i
                 miss = 0
+                ref = max(ref, float(lum[i]))
             else:
                 miss += 1
                 if miss > 3:
@@ -248,7 +258,7 @@ class CastMeter:
         # A fish name can lie across the fill: it goes on above the text. Only the fill makes whole
         # rows bright (letters leave gaps, the empty part is dark).
         if k >= 4:
-            whole = np.percentile(inner.min(axis=2), 15, axis=1) >= 130
+            whole = (np.percentile(inner.min(axis=2), 15, axis=1) >= 130) & (warm | (lum >= FILL_STEP * ref))
             i, run, gap = n - 1 - k, 0, int(max(24, 0.16 * n))
             last = i
             while i >= 0 and last - i <= gap:
