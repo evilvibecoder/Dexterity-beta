@@ -4,6 +4,8 @@ Dexterity v1.3  -  Fisch auto fish, by elderclock
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
 presses normal mouse/keyboard input - it never touches the game itself.
 
+Discord (help, bug reports, updates): https://discord.gg/YUw2Y9B7XR
+
 Quick start
   1. Run Dexterity.exe (Windows may warn about an unknown app: More info > Run anyway).
   2. Open Fisch and stand at the water.
