@@ -219,7 +219,7 @@ class FischEngine:
         return np.ascontiguousarray(arr[:, :, 2::-1])
 
     def _save_debug(self, img: np.ndarray, tag: str) -> None:
-        if self.debug_dir is None or self._debug_saved >= 40:
+        if self.debug_dir is None or (self._debug_saved >= 40 and tag != "flip"):
             return
         self._debug_saved += 1
         path = self.debug_dir / f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}_{tag}.png"
@@ -421,6 +421,7 @@ class FischEngine:
         fps_n, fps_t, fps = 0, time.perf_counter(), 0.0
         bar_hist = []                 # (t, bar_center) during reel for click watchdog
         last_reclick = 0.0
+        flips_saved = 0
         err_t: Optional[float] = None           # since when captures have been failing
         csv_rows = []
         note_tick = 0
@@ -937,8 +938,12 @@ class FischEngine:
                             mouse_up()                # a lost release would keep the bar going right
                             last_reclick = now
                     else:
+                        was_flip = ctrl._wall_flip_t
                         out = ctrl.update(cdet, now)
                         hold = bool(out.hold_mouse)
+                        if ctrl._wall_flip_t not in (None, was_flip) and flips_saved < 6:
+                            flips_saved += 1              # what made the bar look stuck at a wall?
+                            self._save_debug(img, "flip")
                     if lemon and squeeze.update(det, now, vr.present) and not hold:
                         hold = True                       # gathering lemons
                         ctrl.force_hold(now)

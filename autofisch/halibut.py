@@ -53,6 +53,7 @@ class HalibutVision(ReelVision):
         self._scene: Dict[int, int] = {}                   # dark uprights seen beside the fish: place, frames
         self._bar: Optional[Tuple[float, int]] = None      # middle of the bar, frames it has been held
         self._other: Tuple[float, int] = (0.0, 0)          # another bar width, frames in a row
+        self._tone: Optional[np.ndarray] = None            # colour of the bar minus colour of the track
 
     def analyze(self, img: np.ndarray, client_w: int, client_h: int,
                 region_x: int, row_off: int = 0) -> VisionResult:
@@ -353,6 +354,13 @@ class HalibutVision(ReelVision):
         step = max(1, n // 100)
         coarse = np.median(prof[:(n // step) * step].reshape(-1, step, 3), axis=1)
         seg = _best_segment(coarse, max(2, int(0.08 * coarse.shape[0])))
+        ends = self._ends(prof, q0, q1, ph)
+        if ends is not None and (seg is None or seg[2] < 0.5 or seg[3] < 12
+                                 or abs(seg[0] * step - ends[0]) > 0.02 * n
+                                 or abs(seg[1] * step - ends[1]) > 0.02 * n):
+            # a glow on the fish (stabs, swirls) is brighter than the bar, but has no sharp ends
+            return self._publish(res, pill, cy, ph, tx0, tx1, ends[0], ends[1], float(np.abs(self._tone).max()),
+                                 (sum(ends) / (2.0 * n), 0))
         if seg is None or seg[2] < 0.5 or seg[3] < 12:
             res.reason = "no bar"
             return res
@@ -380,6 +388,9 @@ class HalibutVision(ReelVision):
             if self.width is None or abs(wd - self.width) <= 0.02:
                 self.width = wd if self.width is None else 0.93 * self.width + 0.07 * wd
                 self._other = (0.0, 0)
+                rest = np.r_[prof[cut:max(cut + 1, ba - 6)], prof[min(n - cut - 1, bb + 6):n - cut]]
+                tone = np.median(prof[ba + 6:bb - 6], axis=0) - np.median(rest, axis=0)
+                self._tone = tone if self._tone is None else 0.9 * self._tone + 0.1 * tone
             else:                                             # did the bar itself change?
                 self._other = (wd, self._other[1] + 1 if abs(wd - self._other[0]) <= 0.01 else 1)
                 if self._other[1] >= NEW_WIDTH:
@@ -406,11 +417,59 @@ class HalibutVision(ReelVision):
             size = int(round(self.width * n))
             ba = min(max(0, int(round(was * n - 0.5 * size))), n - size)
             bb = ba + size
-        res.bar_mid = (mid, held)
+        return self._publish(res, pill, cy, ph, tx0, tx1, ba, bb, seg[3], (mid, held))
 
+    def _ends(self, prof: np.ndarray, q0: int, q1: int, ph: float) -> Optional[Tuple[int, int]]:
+        """The bar by its two ends: a sharp step up and, one bar further, the same step down.
+        None when no place clearly fits (or its size and colour aren't known yet)."""
+        if self.width is None or self._tone is None:
+            return None
+        n, size = prof.shape[0], int(round(self.width * prof.shape[0]))
+        power = float((self._tone ** 2).sum())
+        if power < 150 or not 0 < size < n - 8:
+            return None
+        e, k = max(3, int(round(0.05 * ph))), max(3, int(round(0.05 * ph)))   # past the dark rim, columns averaged
+        cs = np.zeros((n + 1, 3), np.float32)
+        np.cumsum(prof, axis=0, out=cs[1:])
+        at = np.arange(n + 1)
+
+        def mean(a: np.ndarray, c: np.ndarray) -> np.ndarray:
+            a, c = np.clip(a, 0, n), np.clip(c, 0, n)
+            return (cs[c] - cs[a]) / np.maximum(c - a, 1)[:, None]
+        up = (mean(at + e, at + e + k) - mean(at - e - k, at - e)) @ self._tone / power      # 1 = the bar starts here
+        blind = (at >= q0 - e - k) & (at <= q1 + e + k)                 # the harpoon is in front of this end
+        up[blind] = np.nan
+        slack = max(2, int(round(0.004 * n)))
+        best, second, place = -1.0, -1.0, None
+        s = np.arange(0, n - size + 1)
+        wall = e + k
+        left = np.where(s < wall, np.nan, up[s])                        # an end at the wall has no step
+        cand = []
+        for d in range(-slack, slack + 1):
+            j = np.clip(s + size + d, 0, n)
+            cand.append(np.where(j > n - wall, np.nan, -up[j]))
+        right = np.fmax.reduce(cand)
+        both = np.fmin(left, right)                                      # the weaker end counts
+        both = np.where(np.isnan(both), -1.0, np.minimum(both, 1.3))
+        one = np.isnan(left) | np.isnan(right)
+        both = np.where(one, both - 0.15, both)                          # only one end to go by
+        i = int(np.argmax(both))
+        best = float(both[i])
+        far = np.abs(s - i) > 0.03 * n
+        second = float(both[far].max()) if far.any() else -1.0
+        if best < 0.45 or best - second < 0.2:
+            return None
+        near = np.flatnonzero((both >= best - 0.08) & ~far)
+        place = int(round(float(near.mean())))
+        return place, place + size
+
+    @staticmethod
+    def _publish(res: VisionResult, pill: Pill, cy: float, ph: float, tx0: int, tx1: int,
+                 ba: int, bb: int, contrast: float, bar_mid: Tuple[float, int]) -> VisionResult:
+        res.bar_mid = bar_mid
         res.track_cols, res.bar_px = (tx0, tx1), (tx0 + ba, tx0 + bb - 1)
         res.track_rows = (int(round(cy - 0.2625 * ph)), int(round(cy + 0.2625 * ph)))
-        res.bar_contrast = seg[3]
+        res.bar_contrast = contrast
         span, d = float(tx1 - tx0), res.det
         d.fish_detected = d.bar_detected = d.active = True
         d.fish_x = float(np.clip((pill.cx - tx0) / span, 0.0, 1.0))

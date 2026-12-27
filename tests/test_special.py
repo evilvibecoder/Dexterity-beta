@@ -733,6 +733,31 @@ def test_halibut_reel_over_black_ground():
             assert not any(v.analyze(img, W, H, X).present for _ in range(15)), (base, noise)
 
 
+def test_halibut_bar_behind_a_glow_on_the_fish():
+    """Live: a stab / swirl glows on the fish, brighter than the bar. The bar was read around the glow for
+    nearly two seconds, stuck at the right wall, while it really fell to the left one."""
+    from PIL import Image
+    from autofisch.halibut import HalibutVision
+    from autofisch.vision import ReelVision
+    W, H = 1918, 1003
+    X, Y, w, h = ReelVision.search_region(W, H)
+    y, x = np.mgrid[:h, :w]
+    for name in ("dark_badge", "dark_off"):
+        img = np.full((h, w, 3), 14, np.uint8)
+        pic = _raw(name)
+        img[100:100 + pic.shape[0]] = pic[:h - 100]
+        r = HalibutVision().analyze(img, W, H, X)
+        true, ph, cy = r.det.bar_center, r.pill.height, .5 * (r.pill.top + r.pill.bot)
+        for color in ((150, 40, 220), (255, 230, 120), (255, 255, 255), (90, 200, 255)):
+            for size in (1.5, 3, 4.5):
+                for a in (.35, .65):
+                    m = a * np.clip(1 - np.hypot(x - r.pill.cx, y - cy) / (size * ph), 0, 1)[..., None]
+                    v = HalibutVision()
+                    v.analyze(img, W, H, X)
+                    q = v.analyze((img * (1 - m) + np.array(color, float) * m).round().astype(np.uint8), W, H, X)
+                    assert q.present and abs(q.det.bar_center - true) < .02, (name, color, size, a, q.reason, q.det)
+
+
 def test_halibut_leans_to_the_real_badge_in_the_engine():
     """Whole engine on real frames: it sees the (!) and aims so the bar covers it and the fish."""
     for name in ("badge_far", "badge_near"):

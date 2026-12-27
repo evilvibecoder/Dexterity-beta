@@ -77,6 +77,7 @@ class ReelController:
         self._blind_vel: float = 0.0
         self._blind_last_t: Optional[float] = None
         self._controls_inverted: bool = False
+        self._wall_flip_t: Optional[float] = None     # flipped because the bar sat at the wrong wall
         self._inv_score: float = 0.0
         self._inv_cooldown_until: float = 0.0
         self._reclicks_during_inv: int = 0
@@ -114,6 +115,7 @@ class ReelController:
         self._blind_vel = 0.0
         self._blind_last_t = None
         self._controls_inverted = False
+        self._wall_flip_t = None
         self._inv_score = 0.0
         self._inv_cooldown_until = 0.0
         self._reclicks_during_inv = 0
@@ -288,6 +290,15 @@ class ReelController:
                 and dt_f < 0.030
             )
             if not is_brief_dup and 0.004 <= dt_f <= 0.25:
+                if self._wall_flip_t is not None and self._prev_bar is not None and det.bar_detected \
+                        and det.bar_center is not None and dt_f < 0.12 and abs(bar_c - self._prev_bar) > 0.15:
+                    # no bar moves that far at once: it never was at that wall, something in front
+                    # of the reel was mistaken for it. So the controls aren't flipped either
+                    if now - self._wall_flip_t < 3.0:
+                        self._controls_inverted = not self._controls_inverted
+                        self._inv_score, self._reclicks_during_inv = 0.0, 0
+                        self._bar_vel, self._prev_bar = 0.0, bar_c
+                    self._wall_flip_t = None
                 if self._prev_bar is not None and det.bar_detected and det.bar_center is not None:
                     inst_bv = max(-4.5, min(4.5, (bar_c - self._prev_bar) / dt_f))
                     # Instant post-bounce velocity snap: if a bouncy boss or wall flips
@@ -353,6 +364,7 @@ class ReelController:
                                 self._inv_cooldown_until = now + 0.80
                                 self._holding = not self._holding
                                 self._last_flip_t = now
+                                self._wall_flip_t = now
                         else:
                             self._inv_score = max(0.0, self._inv_score - 1.5 * dt_f)
 

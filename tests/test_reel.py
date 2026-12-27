@@ -296,6 +296,24 @@ class Reel(unittest.TestCase):
 
 
 class Control(unittest.TestCase):
+    def test_flip_from_a_misread_bar_is_undone(self):
+        """Live: the bar was read at the right wall while it really fell left. The controls got "flipped" and
+        stayed that way: the mouse was let go for 3.5 s with the fish on the right."""
+        c, t = ReelController(AppConfig()), 100.
+        for _ in range(60):
+            t += .012; c.update(det(.6, .55, .42), t)
+        clicked = 0.
+        for _ in range(170):                              # fish left of a bar that "won't" leave the right wall
+            t += .012; c.update(det(.6, .79, .42), t)
+            if t - clicked > .5 and t > 101.2:
+                clicked = t; c.notify_watchdog_reclick(t, True)
+            if c._controls_inverted: break
+        self.assertTrue(c._controls_inverted)
+        for _ in range(6):                                # the real bar shows again, far left
+            t += .012; o = c.update(det(.8, .3, .42), t)
+        self.assertFalse(c._controls_inverted)
+        self.assertTrue(o.hold_mouse)
+
     def follow(self, lag, extra, dt, w=.25, acc=2.4, seeds=6):
         out = []
         for s in range(seeds):
