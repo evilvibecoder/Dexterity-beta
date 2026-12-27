@@ -35,11 +35,13 @@ from .harpoon import HarpoonAim
 from .lemon import LemonSqueeze, LemonVision
 from .lullaby import BeatSteer, LullabyVision
 from .oppressor import OPP_MODE, Parry
-from .skins import SKINS, SkinVision
+from .rodpresets import RESIZES
+from .requiem import PacedSteer
+from .skins import REQUIEM_MODE, SKINS, SkinVision
 from .fit import reel_rect
 from .stellar import STELLAR_MODE, StellarVision, ZodiacWheel
 from .state_machine import BotState, BotTelemetry
-from .vision import ReelVision
+from .vision import SEARCH_Y0, ReelVision
 from .waraxe import WAR_MODE, TwinReel
 from .castmeter import CastMeter
 from .steady import SteadyReel
@@ -113,7 +115,9 @@ class FischEngine:
     """Same public surface as autofisch.state_machine.FishingBot."""
 
     CONFIRM_FRAMES = 4          # same track, same bar size, 4 frames in a row (no fake bites)
-    ODD_FRAMES = 20         # ~0.45 s: another bar size than the preset says, but steady
+    ODD_FRAMES = 10         # another bar size than the preset says (other rod in hand, enchants): ~0.25 s
+    SPARE_FRAMES = 20       # a normal reel although the preset's rod has one of its own: ~0.45 s
+    PEEK = 2.0              # s to wait for a reel that seemed to be on already at the start
     LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
     NO_CAST_RETRY = 2.5          # s without meter, prompt or minigame = the game ignored the cast
     NO_CAST_PLAIN = 5.0          # the same without perfect cast, where the meter is easily missed
@@ -424,8 +428,10 @@ class FischEngine:
         pinion = cfg.detector_mode == "pinion"
         lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
         vision = PinionVision() if pinion else self._new_vision()
+        equip = bool(cfg.auto_equip)            # as it was at the start: switched later, it's for the next one
         skinned = cfg.detector_mode in SKINS              # Fallen Divinity, Black Fairy: see skins.py
         parry = Parry() if cfg.detector_mode == OPP_MODE else None      # The Oppressor's balls: oppressor.py
+        paced = PacedSteer() if cfg.detector_mode == REQUIEM_MODE else None     # slow, even clicks: requiem.py
         parry_t = 0.0                           # special key (right button) down since
         squeeze = LemonSqueeze()
         lull = cfg.detector_mode == "lullaby"             # metronome: see lullaby.py
@@ -440,7 +446,17 @@ class FischEngine:
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
         vision_relock = None if pinion or lull or stellar else self._new_vision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
-        steady = None if pinion or lemon or lull or stellar else SteadyReel()     # (Lemonade's bar keeps changing size)
+        steady = None if pinion or lemon or lull or stellar else SteadyReel(cfg.detector_mode in RESIZES)     # (Lemonade's bar keeps changing size)
+        # These four read nothing but their own reel. With another rod in hand (auto-equip off, or the
+        # rod isn't in the bag) a normal one comes up: read that one the normal way.
+        own_only = (pinion, lemon, lull, stellar)
+        own_kit = (vision, vision_loose, vision_relock, steady)
+        spare = ReelVision() if any(own_only) else None
+        spare_on, spare_ok = False, False       # it reads this reel; it has read a whole one
+        seen_w: Optional[float] = None          # bar size of the last whole reel
+        reel_w = 0.0
+        checked = preview                       # looked for a reel that is on already at the start
+        peek_t: Optional[float] = None
         proven_t = 0.0                          # when ReelVision last proved the reel itself
         loose_hits = 0
         session_t0 = time.perf_counter()
@@ -481,9 +497,6 @@ class FischEngine:
         no_meter, line_out, cast_retries = False, False, 0
         quick = QuickRecast()               # without perfect cast
         confirm_key = None
-        odd_n, odd_at = 0, None             # frames in a row with a bar size this rod shouldn't have
-        equip_check_t = 0.0
-        need_equip = False
         equipped_once = False
         wait_save_t = time.perf_counter()
         progress = None
@@ -561,8 +574,17 @@ class FischEngine:
                 break
 
             # ------------------------------------------------ CASTING
+            # a reel is on already: no bag, no keys and no cast over it, with or without auto-equip
+            if state == BotState.CASTING and not checked:
+                checked = True
+                if self._reel_showing(sct, rect, every=True):
+                    vision.reset()
+                    state, state_t = BotState.WAITING, time.perf_counter()
+                    peek_t = state_t
+                    confirm, no_meter, line_out = 0, False, True
+                    continue
             # auto-equip runs ONCE per start: pressing 1 again later would put the rod away
-            if state == BotState.CASTING and cfg.auto_equip and not equipped_once:
+            if state == BotState.CASTING and equip and cfg.auto_equip and not equipped_once:
                 equipped_once = True
                 self._set(state=state, message="Equipping rod...", roblox_found=True)
                 ok = self._ensure_rod(sct, rect, equip_first=True)
@@ -578,8 +600,14 @@ class FischEngine:
             ua = int(getattr(cfg, "unstick_after", 0) or 0)
             if state == BotState.CASTING and ua and dry_casts >= ua:
                 dry_casts = 0
+                if self._reel_showing(sct, rect, every=True):       # it was only seen late: reel first
+                    vision.reset()
+                    state, state_t = BotState.WAITING, time.perf_counter()
+                    peek_t = state_t
+                    confirm, no_meter, line_out = 0, False, True
+                    continue
                 self._set(state=state, message="No bites for a while - checking the rod", roblox_found=True)
-                self._ensure_rod(sct, rect, equip_first=bool(cfg.auto_equip))
+                self._ensure_rod(sct, rect, equip_first=equip and bool(cfg.auto_equip))
                 if self._stop.is_set():
                     break
             if state == BotState.CASTING:
@@ -691,6 +719,7 @@ class FischEngine:
                     tall, tall_y = self._grab(sct, rx + sx, ry + sy + top, sw, b1 - top), top
                     img = tall[b0 - top:]
                     vr, seen_notes = vision.analyze(img, rw, rh, sx, row_off=b0)
+                    img_y = sy + b0
                     # notes: a separate, larger grab only every few frames (they fall slowly)
                     if state == BotState.REELING and vr.present:
                         note_tick += 1
@@ -720,7 +749,7 @@ class FischEngine:
                     else:
                         img = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vr = vision.analyze(img, rw, rh, sx)
-                        img_oy = sy
+                        img_oy = img_y = sy
                     recheck = False
                     # Halibut's framed reel: its reader copes with things in front by itself
                     framed = getattr(vision, "own", False) or getattr(vision, "framed_seen", False)
@@ -731,7 +760,7 @@ class FischEngine:
                         elif now - proven_t > 0.3:      # followed for long: is it still right there?
                             recheck = True
                             proven_t = now + 0.1        # at most every 0.4 s, a capture is slow
-                        if not vr.present or steady.odd(vr):
+                        if not vr.present or steady.odd(vr, now):
                             vr0 = steady.track(img, ro, now)
                             if vr.present:
                                 steady.learn(vr, img, ro, now)
@@ -754,7 +783,7 @@ class FischEngine:
                         if vr3.present:
                             if steady is not None and not getattr(vision_relock, "own", False):
                                 steady.learn(vr3, img3, 0, now)
-                        if vr3.present and not (vr.present and steady is not None and steady.odd(vr3)):
+                        if vr3.present and not (vr.present and steady is not None and steady.odd(vr3, now)):
                             img, vr, img_oy = img3, vr3, sy
                             vision, vision_relock = vision_relock, vision   # keep the good lock
                             relocks += 1
@@ -828,18 +857,20 @@ class FischEngine:
                 # the minigame must be seen in a row, at the same place (no ghosts)
                 bw = float(det.bar_width or 0.0) if vr.present else 0.0
                 exp_w = float(getattr(cfg, "expected_bar_width", 0.0) or 0.0)
-                off = vr.present and exp_w > 0 and abs(bw - exp_w) > 0.15
-                if off:
-                    # enchants change the bar size too: scenery doesn't keep it up for this long
-                    at = (vr.track_rows[0], vr.track_cols[0], vr.track_cols[1], bw)
-                    same = odd_at is not None and max(abs(a - b) for a, b in zip(at[:3], odd_at[:3])) <= 4 \
-                        and abs(bw - odd_at[3]) <= 0.03
-                    odd_n, odd_at = (odd_n + 1 if same else 1), at
-                else:
-                    odd_n, odd_at = (0, None) if vr.present else (max(0, odd_n - 1), odd_at)
-                if off and odd_n < self.ODD_FRAMES:
-                    vr.present = False                    # not this rod's bar size: scenery
-                    vr.reason = f"bar {bw:.2f} wide, rod's is {exp_w:.2f}"
+                need = self.CONFIRM_FRAMES
+                spared = False
+                if spare is not None and not vr.present:
+                    cut = int(rh * SEARCH_Y0) - img_y          # the same picture, from the normal reel's top on
+                    vs = spare.analyze(img[max(0, cut):], rw, rh, sx)
+                    if vs.present:
+                        vr, det, spared = vs, vs.det, True
+                        bw = float(det.bar_width or 0.0)
+                        need = self.CONFIRM_FRAMES if spare_ok else self.SPARE_FRAMES
+                elif vr.present and exp_w > 0 and abs(bw - exp_w) > 0.15 \
+                        and (seen_w is None or abs(bw - seen_w) > 0.15):
+                    # Another rod than the preset's, or an enchant: the bar has another size. That must
+                    # never keep the reel from being seen, but look longer (scenery doesn't last).
+                    need = self.ODD_FRAMES
                 if vr.present and (confirm == 0 or (confirm_key is not None and
                                    abs(vr.track_rows[0] - confirm_key[0]) <= 3 and
                                    abs(vr.track_cols[0] - confirm_key[1]) <= 4 and
@@ -855,12 +886,22 @@ class FischEngine:
                     wait_save_t = now
                     self._wait_saved += 1
                     self._save_debug(img, "wait")
-                if confirm >= self.CONFIRM_FRAMES:
+                if confirm >= need:
+                    if spared:                            # a normal reel: everything the normal way
+                        spare_on = True
+                        pinion = lemon = lull = stellar = False
+                        vision, spare = spare, None
+                        vision_loose, vision_relock = ReelVision(require_dark=False), ReelVision()
+                        steady = SteadyReel()
+                    reel_w = bw
+                    peek_t = None
                     self._exit_nav()
                     ensure_roblox_cast_ready(rect)
                     mouse_up()
                     self._mouse_is_down = False
                     ctrl.reset()
+                    if paced is not None:
+                        paced.reset(False, now)
                     nc, nm = notes.caught, notes.missed      # session totals, like the other stats
                     notes = NoteTracker()
                     notes.caught, notes.missed = nc, nm
@@ -890,6 +931,10 @@ class FischEngine:
                     continue
 
                 elapsed = now - state_t
+                if peek_t is not None and elapsed >= self.PEEK and confirm == 0:
+                    peek_t = None                         # it wasn't a reel: start as usual
+                    state, state_t = BotState.CASTING, now
+                    continue
                 mode = cfg.auto_shake_mode
                 if mode == "enter":
                     if elapsed >= 0.45 and now - last_shake_tap >= cfg.shake_interval_sec:
@@ -1001,6 +1046,14 @@ class FischEngine:
                         break
                     recast_msg = "Caught! Recasting..." if caught else "Fish got away - recasting"
                     state, state_t = BotState.RECAST_DELAY, now
+                    if dur >= 1.0:
+                        seen_w = reel_w
+                    if spare_on:                          # the preset's own reel may come next
+                        spare_ok, spare_on = spare_ok or dur >= 1.0, False
+                        pinion, lemon, lull, stellar = own_only
+                        spare = vision
+                        spare.reset()
+                        vision, vision_loose, vision_relock, steady = own_kit
                     vision.reset()
                     continue
 
@@ -1085,7 +1138,11 @@ class FischEngine:
                     last_loop_t = loop_t
                     ctrl.latency_extra = max(0.0, min(0.13, 1.8 * (proc_ema + 0.5 * dt_ema) - 0.022
                                                       + (CLICK_LAG if pinion else 0.0)))
-                    if lull:
+                    if paced is not None:
+                        ok = vr.present and det.bar_center is not None and det.fish_x is not None
+                        hold = paced.update(det.bar_center if ok else None, det.fish_x if ok else None,
+                                            det.bar_width if ok else None, time.perf_counter())
+                    elif lull:
                         hold = beat.update(det if vr.present else None, vision.metro, now, now - reel_start)
                         if not hold and now - last_reclick > 0.25:
                             mouse_up()                # a lost release would keep the bar going right
@@ -1100,11 +1157,11 @@ class FischEngine:
                     if lemon and squeeze.update(det, now, vr.present) and not hold:
                         hold = True                       # gathering lemons
                         ctrl.force_hold(now)
-                    if not vr.present and progress is not None and progress >= 0.95:
+                    if paced is None and not vr.present and progress is not None and progress >= 0.95:
                         hold = hold and self._mouse_is_down   # just caught: a new click would cast
                     self._hold(hold)
                     # swallowed-click watchdog
-                    if vr.present and det.bar_center is not None and not lull:
+                    if vr.present and det.bar_center is not None and not lull and paced is None:
                         bar_hist.append((now, det.bar_center, det.bar_left, det.bar_right))
                         while bar_hist and now - bar_hist[0][0] > 0.30:
                             bar_hist.pop(0)
@@ -1130,6 +1187,8 @@ class FischEngine:
                                          det.bar_right, int(self._mouse_is_down), int(vr.present)))
                 else:
                     # minigame flickered out: keep the last input briefly, then let go
+                    if paced is not None and paced.held:
+                        paced.reset(False, time.perf_counter())
                     self._hold(False)
                     if gone > 0.15 and self._debug_saved < 40 and int(gone * 100) % 10 == 0:
                         self._save_debug(img, "reelmiss")
@@ -1288,7 +1347,7 @@ class FischEngine:
             PANEL = (0.45, 0.45, 0.40, 0.30)               # middle of the rod cards
             WORLD = (0.50, 0.77, 0.40, 0.08)               # the game below the bag: dimmed while it is open
             ensure_roblox_cast_ready(rect)
-            opened = False
+            opened = False                                 # also: it still has to be closed
             for _press in range(2):
                 closed_ref = self._bag_patch(sct, rect, *PANEL)
                 world = float(self._bag_patch(sct, rect, *WORLD).mean())
@@ -1342,6 +1401,7 @@ class FischEngine:
             open_ref = self._bag_patch(sct, rect, *PANEL)  # what the open bag looks like now
             for _ in range(3):                             # close the bag and make sure it closed
                 key_tap(0x32, hold_sec=0.03)
+                opened = False
                 if not self._sleep(0.7):
                     return False
                 # closed = the middle of the screen no longer looks like the open bag
@@ -1351,6 +1411,10 @@ class FischEngine:
                 time.sleep(0.2)
             return typed
         finally:
+            if opened and is_roblox_foreground():          # stopped half way: an open bag hides the game
+                key_tap(0x0D, hold_sec=0.02)
+                time.sleep(0.1)
+                key_tap(0x32, hold_sec=0.03)
             if own:
                 sct.close()
 
@@ -1434,10 +1498,34 @@ class FischEngine:
             else StellarVision() if mode == STELLAR_MODE \
             else ReelVision()
 
-    def _reel_showing(self, sct, rect) -> bool:
-        """The reel minigame is on screen right now (two looks, same place)."""
+    def _reel_showing(self, sct, rect, every: bool = False) -> bool:
+        """The reel minigame is on screen right now (two looks, same place). every = the normal reel
+        counts too when the preset's rod has one of its own."""
+        mode = self.config.detector_mode
+        if every and mode == "pinion" and self._shows(sct, rect, PinionVision()):
+            return True
+        return self._reel_showing_own(sct, rect) or (
+            every and mode in ("lullaby", LEMON_MODE, STELLAR_MODE) and self._shows(sct, rect, ReelVision()))
+
+    def _shows(self, sct, rect, vision) -> bool:
         rx, ry, rw, rh = reel_rect(rect, self.config.reel_fit)
         seen = []
+        try:
+            sx, sy, sw, sh = vision.search_region(rw, rh)
+            for _ in range(2):
+                vision.reset()
+                img = self._grab(sct, rx + sx, ry + sy, sw, sh)
+                vr = vision.analyze(img, rw, rh, sx)
+                vr = vr[0] if isinstance(vr, tuple) else vr
+                if not vr.present:
+                    return False
+                seen.append((*vr.track_rows, *vr.track_cols))
+        except Exception:
+            return False
+        return max(abs(a - b) for a, b in zip(*seen)) <= 4
+
+    def _reel_showing_own(self, sct, rect) -> bool:
+        rx, ry, rw, rh = reel_rect(rect, self.config.reel_fit)
         try:
             if self.config.detector_mode == WAR_MODE:
                 twin = TwinReel(self.config)
@@ -1447,18 +1535,9 @@ class FischEngine:
                         return True
                     if not twin.seen:
                         break
-            vision = self._new_vision()
-            sx, sy, sw, sh = vision.search_region(rw, rh)
-            for _ in range(2):
-                vision.reset()
-                vr = vision.analyze(
-                    self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
-                if not vr.present:
-                    return False
-                seen.append((*vr.track_rows, *vr.track_cols))
+            return self._shows(sct, rect, self._new_vision())
         except Exception:
             return False
-        return max(abs(a - b) for a, b in zip(*seen)) <= 4
 
     def _plain_cast_hold(self, sct, rect, hold: float) -> bool:
         """Mouse is already down. Hold for `hold` s; True when the cast meter was seen, so the

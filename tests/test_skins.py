@@ -8,11 +8,11 @@ import numpy as np
 import fakegame
 from fakegame import Sim
 from fakeskin import skin
-from autofisch.skins import DIVINITY_MODE, FAIRY_MODE, SkinVision
+from autofisch.skins import APOLLO_MODE, DIVINITY_MODE, FAIRY_MODE, REQUIEM_MODE, SkinVision
 from autofisch.vision import ReelVision
 from test_engine import Rig, eq, fish
 
-MODE = {"angel": DIVINITY_MODE, "devil": DIVINITY_MODE, "fairy": FAIRY_MODE}
+MODE = {"angel": DIVINITY_MODE, "devil": DIVINITY_MODE, "fairy": FAIRY_MODE, "apollo": APOLLO_MODE, "requiem": REQUIEM_MODE}
 TESTS = {}
 
 
@@ -75,7 +75,7 @@ def plain(mode):
 def scenery():
     for W, H in ((1280, 720), (1920, 1080)):
         x, y, w, h = ReelVision.search_region(W, H)
-        for m in (DIVINITY_MODE, FAIRY_MODE):
+        for m in (DIVINITY_MODE, FAIRY_MODE, APOLLO_MODE, REQUIEM_MODE):
             v, bg = SkinVision(m), Sim(rect=(0, 0, W, H)).bg(W, H)
             assert not v.analyze(bg[y:y + h, x:x + w].copy(), W, H, x).present and not v.own
 
@@ -87,7 +87,45 @@ for _k in MODE:
     TESTS[f"catch_{_k}_full_hd"] = lambda k=_k: catching(k, (0, 0, 1920, 1080), bar_w=.36, seed=3)
 TESTS["plain_divinity"] = lambda: plain(DIVINITY_MODE)
 TESTS["plain_fairy"] = lambda: plain(FAIRY_MODE)
+TESTS["plain_apollo"] = lambda: plain(APOLLO_MODE)
 TESTS["scenery"] = scenery
+
+
+class RequiemSim(SkinSim):
+    """Every start and end of a click with the fish on the bar: +5 %. Too soon after the last one: snapped."""
+    look, gaps, last_click, click_gain = "requiem", (), None, 0.05
+
+    def start_reel(self):
+        super().start_reel()
+        self.last_click, self.gaps = None, list(self.gaps)
+
+    def on_mouse(self, flags, dx, dy, data):
+        if self.phase == "reel" and flags & 6:
+            t = self.clock.t
+            if self.last_click is not None:
+                self.gaps.append(t - self.last_click)
+                if t - self.last_click < 0.25:
+                    self.prog = 0.0
+            self.last_click = t
+            if self.prog > 0 and abs(self.fish - self.bar) <= self.bar_w / 2:
+                self.prog += self.click_gain
+        super().on_mouse(flags, dx, dy, data)
+
+
+def requiem_clicks(rect=(0, 0, 1280, 720), n=3, **kw):
+    s = RequiemSim(rect=rect, shakes=1, win_rate=.05, lose_rate=.14, **kw)
+    r = Rig(s, detector_mode=REQUIEM_MODE)
+    assert r.run(fish(n), vmax=200), f"stuck: {r.states[-4:]} {r.messages[-3:]}"
+    eq((s.fled, r.tel.catches), (0, s.won), "lost, caught")
+    assert min(s.gaps) >= .295 and min(s.reel_inside) > .7, (min(s.gaps), s.reel_inside)
+    return f"on the fish {min(s.reel_inside):.2f}, clicks {min(s.gaps):.2f} s apart or more, usually {np.median(s.gaps):.2f}"
+
+
+TESTS["requiem_clicks"] = requiem_clicks
+TESTS["requiem_clicks_full_hd"] = lambda: requiem_clicks((0, 0, 1920, 1080), n=3, seed=4)
+TESTS["requiem_locked_fish"] = lambda: requiem_clicks(n=3, click_gain=.02, seed=6)
+TESTS["requiem_quick_fish"] = lambda: requiem_clicks(n=3, fish_speed=1.35, seed=8)
+TESTS["requiem_flash"] = lambda: requiem_clicks(n=3, seed=9, flash=lambda t: t % 2.1 < .2)
 
 if __name__ == "__main__":
     pick, bad = sys.argv[1:], 0

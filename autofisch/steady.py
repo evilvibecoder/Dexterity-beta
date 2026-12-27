@@ -26,7 +26,8 @@ class SteadyReel:
     NEED = 2                # sure frames before this may take over
     COAST = 0.8             # s the bar alone is enough while something hides the marker
 
-    def __init__(self) -> None:
+    def __init__(self, resizes: bool = False) -> None:
+        self.resizes = resizes                 # a rod whose bar shrinks or grows during the reel
         self.reset()
 
     def reset(self) -> None:
@@ -35,6 +36,8 @@ class SteadyReel:
         self._color = None
         self._widths: deque = deque(maxlen=41)         # any width ReelVision gave
         self._clean: deque = deque(maxlen=90)          # widths of evenly coloured bars only
+        self._sizes: deque = deque(maxlen=60)          # (time, width) of the same ones
+        self._look = None                              # colour of the last clean bar
         self._same = []                                # latest clean bars, when all equally wide
         self._fish: Optional[float] = None             # last marker column, px from the track's left
         self._fish_t = -1e9
@@ -46,9 +49,19 @@ class SteadyReel:
     def ready(self) -> bool:
         return self._sure >= self.NEED
 
-    def _bar_w(self) -> float:
+    def _bar_w(self, now: Optional[float] = None) -> float:
         """Bar width in px. A gift in front of the bar makes it look shorter, never wider (a gift
         beside it would, but then the bar is not one even colour), so the widest clean one counts."""
+        if self.resizes and len(self._sizes) >= 5:
+            t1 = self._sizes[-1][0]                     # the way it went the last 0.6 s goes on
+            q = np.array([p for p in self._sizes if t1 - p[0] <= 0.6])
+            t, w = q[:, 0] - t1, q[:, 1]
+            k = 0.0
+            if len(t) >= 8 and t[-1] - t[0] > 0.15:
+                m = len(t) // 3
+                k = float((np.median(w[-m:]) - np.median(w[:m])) / (np.median(t[-m:]) - np.median(t[:m])))
+            ahead = min(0.5, max(0.0, (now if now is not None else t1) - t1))
+            return max(4.0, float(np.median(w[-7:] - k * t[-7:])) + k * ahead)
         if len(self._clean) >= 3:
             return float(np.sort(np.array(self._clean))[-2])
         return float(np.median(self._widths))
@@ -84,6 +97,9 @@ class SteadyReel:
         self._widths.append(w)
         if self._even(img, vr):
             self._clean.append(w)
+            self._sizes.append((now, w))
+            y, third = (ty0 + ty1) // 2, max(1, (ty1 - ty0) // 3)
+            self._look = np.median(img[y - third, vr.bar_px[0] + 2:vr.bar_px[1] - 1].astype(np.float32), axis=0)
             # the rod really changed the bar's size: same new width over and over while it moves
             if self._same and abs(self._same[-1][0] - w) > 3:
                 self._same = []
@@ -93,14 +109,14 @@ class SteadyReel:
                     and abs(w - self._bar_w()) > 4:
                 self._clean.clear()
                 self._clean.extend(q[0] for q in self._same)
-        if self._bar is None or not self.odd(vr):
+        if self._bar is None or not self.odd(vr, now):
             self._bar, self._bar_t = left, now
 
-    def odd(self, vr: VisionResult) -> bool:
+    def odd(self, vr: VisionResult, now: Optional[float] = None) -> bool:
         """ReelVision's bar has the wrong width: something on the track was taken for its edge."""
         if len(self._clean) < 5 or self._geo is None:
             return False
-        return abs((vr.bar_px[1] - vr.bar_px[0] + 1) - self._bar_w()) \
+        return abs((vr.bar_px[1] - vr.bar_px[0] + 1) - self._bar_w(now)) \
             > max(4.0, 0.025 * (self._geo[3] - self._geo[2]))
 
     def track(self, img: np.ndarray, row_off: int = 0, now: float = 0.0) -> VisionResult:
@@ -152,16 +168,21 @@ class SteadyReel:
         # ---- bar: the place where a piece of its known width stands out best
         inset = max(1, int((ty1 - ty0) * 0.25))
         band = img[ty0 + inset:ty1 - inset + 1, tx0:tx1 + 1].astype(np.float32).mean(axis=2)
-        lum = _column_profile(img, ty0 + inset, ty1 - inset + 1, tx0, tx1 + 1).mean(axis=1)
+        cols = _column_profile(img, ty0 + inset, ty1 - inset + 1, tx0, tx1 + 1)
+        lum = cols.mean(axis=1)
         q0, q1 = max(0, px0 - 4), min(n - 1, px1 + 4)
         lo_v = lum[q0 - 1] if q0 > 0 else lum[min(n - 1, q1 + 1)]
         hi_v = lum[q1 + 1] if q1 + 1 < n else lo_v
         lum[q0:q1 + 1] = np.linspace(lo_v, hi_v, q1 - q0 + 1)
-        bw = int(round(self._bar_w()))
+        bw = int(round(self._bar_w(now)))
         if not 4 <= bw < n:
             res.reason = "bar too big"
             return res
         base = float(np.percentile(lum, 25))
+        # bright and still in the bar's own colour (Ruinous Oath's turns red): as good as white
+        ours = np.zeros(n, bool)
+        if self._look is not None and self._look.max() > 180:
+            ours = np.abs(cols - self._look).max(axis=1) <= 16
         white = float((lum > 180).sum()) >= 0.4 * bw
         # track and bar are smooth, a gift standing on the track is a textured model: its columns
         # say nothing about where the bar is
@@ -170,10 +191,11 @@ class SteadyReel:
         rough += np.abs(band[1:] - band[:-1]).mean(axis=0)
         hw = max(2, n // 140)
         rough = np.median(sliding_window_view(np.pad(rough, hw, mode="edge"), 2 * hw + 1), axis=1)
-        other = (rough >= 3.5) & (lum > base + 25.0) & (lum <= 180)
+        other = (rough >= 3.5) & (lum > base + 25.0) & (lum <= 180) & ~ours
         known = (~other).astype(np.float64)
         c = np.concatenate([[0.0], np.cumsum(lum * known, dtype=np.float64)])
         m = np.concatenate([[0.0], np.cumsum(known)])
+        co = np.concatenate([[0.0], np.cumsum(ours)])
         ins, mi = c[bw:] - c[:-bw], m[bw:] - m[:-bw]                    # by left edge 0..n-bw
         inside = ins / np.maximum(mi, 1.0)
         outside = (c[-1] - ins) / np.maximum(m[-1] - mi, 1.0)
@@ -202,7 +224,7 @@ class SteadyReel:
             # the marker is hidden (or the reel is over and this is scenery): only the same bar
             # counts - white or with some of the marker showing, clear ends, where it can be by now
             moved = abs(j - self._bar) if self._bar is not None else 0.0
-            if body[j] < 20 or left[j] + right[j] < cap or not (inside[j] > 180 or box[i] >= self.NEAR_MARK) \
+            if body[j] < 20 or left[j] + right[j] < cap or not (inside[j] > 180 or co[j + bw] - co[j] > 0.5 * bw or box[i] >= self.NEAR_MARK) \
                     or moved > n * (0.03 + 1.2 * min(0.3, now - self._bar_t)):
                 res.reason = "no bar"
                 return res

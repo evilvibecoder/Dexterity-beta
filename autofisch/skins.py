@@ -1,12 +1,15 @@
 """
-Reels a rod draws itself: Fallen Divinity's angel and devil, Black Fairy  (FischMacro / elderclock).
+Reels a rod draws itself: Fallen Divinity's angel and devil, Black Fairy, Apollo's Sunshot, Requiem  (FischMacro / elderclock).
 
 The normal reader wants a track darker than the scene and a flat bar, which none of these have. The
 places are the usual ones though (same track width, same height on screen), so each reader only has
 to know its own bar and marker:
   * angel  - white bar with a gold outline on a white track; the marker is a thin grey line,
   * devil  - grey bar with a thick black outline on a purple track; the marker is a slim dark post,
-  * fairy  - dark box with a thin light outline on a guitar neck; the marker is a steel blade.
+  * fairy  - dark box with a thin light outline on a guitar neck; the marker is a steel blade,
+  * apollo - box with an orange and a yellow arrow, darker than the track or lighter (fish in it);
+             the marker is a see-through post with a thin outline. The charge meter above is left alone,
+  * requiem - green glass bar with two black arrows; the marker is the same kind of post.
 Whatever isn't one of them (the plain reel these rods had before) goes to the normal reader.
 """
 from __future__ import annotations
@@ -19,6 +22,8 @@ from .vision import Pill, ReelVision, VisionResult, SEARCH_Y0
 
 DIVINITY_MODE = "rod:fallen_divinity"
 FAIRY_MODE = "rod:black_fairy"
+APOLLO_MODE = "rod:apollo"
+REQUIEM_MODE = "rod:requiem"
 TRACK_HALF = 0.202              # half the track / client width
 CY_MIN, CY_MAX = 0.77, 0.92     # middle of the track / client height
 
@@ -36,6 +41,7 @@ class _Skin:
     """One look. read() gets the columns of the track (and a bit more) and says where things are."""
     name = ""
     score = 0.0             # how clear the last bar was
+    flat = 9.0              # how even the filled part of its progress bar is
 
     def rows(self, I: np.ndarray, s: float) -> List[Tuple[int, int]]:
         """Rows (first, last) the bar may fill, best first."""
@@ -295,7 +301,151 @@ class Fairy(_Skin):
         return float((near * v).sum() / max(1e-6, v.sum()))
 
 
-SKINS = {DIVINITY_MODE: (Angel, Devil), FAIRY_MODE: (Fairy,)}
+class Apollo(_Skin):
+    """Its bar changes with every charge and with the fish, the two arrows in it don't: they are always
+    36 px (at 1080p) from its ends, so they say where it is."""
+    name = "apollo"
+    flat = 20.0
+    END = 36.0
+
+    def __init__(self) -> None:
+        self._shape = {}
+
+    def _arrow(self, s: float) -> np.ndarray:
+        """The left arrow, as soft edged as it is on screen."""
+        k = round(s, 4)
+        if k not in self._shape:
+            h, w = 2 * int(round(16 * s)) + 1, 2 * int(round(17 * s)) + 1
+            q = 4
+            y, x = np.mgrid[0:h * q, 0:w * q]
+            y, x = ((y + 0.5) / q - h / 2) / s, ((x + 0.5) / q - w / 2) / s
+            head = (np.abs(np.abs(y) - (x + 14)) < 3.1) & (x > -15) & (np.abs(y) < 14)
+            shaft = (np.abs(y) < 2.2) & (x > -13) & (x < 14)
+            t = (head | shaft).astype(np.float32).reshape(h, q, w, q).mean(axis=(1, 3))
+            t -= t.mean()
+            self._shape[k] = t / np.sqrt((t * t).sum())
+        return self._shape[k]
+
+    def _plane(self, I, s) -> np.ndarray:
+        return I[..., 0].astype(np.float32)                 # both arrows are bright in red
+
+    def _match(self, I, s) -> Tuple[np.ndarray, np.ndarray]:
+        """How much each place looks like the left / the right arrow (0..1)."""
+        t = self._arrow(s)
+        h, w = t.shape
+        R = self._plane(I, s)
+        H, W = R.shape
+        out = np.zeros((2, H, W), np.float32)
+        if H < h or W < w:
+            return out[0], out[1]
+        c = np.zeros((H + 1, W + 1))
+        c2 = np.zeros((H + 1, W + 1))
+        c[1:, 1:] = R.astype(np.float64).cumsum(0).cumsum(1)
+        c2[1:, 1:] = (R.astype(np.float64) ** 2).cumsum(0).cumsum(1)
+        box = lambda q: q[h:, w:] - q[:-h, w:] - q[h:, :-w] + q[:-h, :-w]
+        dev = np.sqrt(np.maximum(box(c2) - box(c) ** 2 / (h * w), 1.0))
+        dev = np.maximum(dev, 9.0 * np.sqrt(h * w))             # too faint to be one
+        shape = (H + h, W + w)
+        F = np.fft.rfft2(R, shape)
+        for i, k in enumerate((t, t[:, ::-1])):
+            m = np.fft.irfft2(F * np.conj(np.fft.rfft2(k, shape)), shape)[:H - h + 1, :W - w + 1]
+            out[i, h // 2:h // 2 + m.shape[0], w // 2:w // 2 + m.shape[1]] = m / dev
+        return out[0], out[1]
+
+    @staticmethod
+    def _colour(I, y: int, x: int, s: float) -> Tuple[float, float]:
+        """(green / red, blue / red) of the brightest spots of an arrow."""
+        k = max(3, int(12 * s))
+        p = I[max(0, y - k):y + k + 1, max(0, x - k):x + k + 1].reshape(-1, 3).astype(float)
+        p = p[np.argsort(p[:, 0])[-max(4, len(p) // 20):]].mean(axis=0)
+        return p[1] / max(1.0, p[0]), p[2] / max(1.0, p[0])
+
+    def rows(self, I, s):
+        L, R = self._match(I, s)
+        e = self.END * s
+        out = []
+        for y in np.argsort(L.max(axis=1) + R.max(axis=1))[::-1][:6]:
+            a, b = int(L[y].argmax()), int(R[y].argmax())
+            if L[y, a] < 0.6 or R[y, b] < 0.6 or b - a < 20 * s:
+                continue
+            h = int(round(20 * s))
+            out.append((int(y) - h, int(y) + h))
+        return out[:3]
+
+    def bar(self, I, y0, y1, s, width):
+        c, m = (y0 + y1) // 2, int(round(16 * s)) + 2
+        a0 = max(0, c - m)
+        L, R = (q[max(0, c - a0 - 2):c - a0 + 3].max(axis=0) for q in self._match(I[a0:c + m + 1], s))
+        e, n = self.END * s, I.shape[1]
+        a, b = int(L.argmax()), int(R.argmax())
+        la, rb = float(L[a]), float(R[b])
+        self.score = la + rb
+        if la > 0.55 and rb > 0.55 and b - a > 20 * s and (not width or abs(b - a + 2 * e - width) < 8 * s):
+            l, r = a - e, b + e
+        elif width and max(la, rb) > 0.55:                  # the post is on the other one
+            l = a - e if la >= rb else b + e - width
+            r = l + width
+        else:
+            return None
+        return max(0, int(round(l))), min(n - 1, int(round(r)))
+
+    def sure(self, I, y0, y1, s, bar):
+        c, e = (y0 + y1) // 2, int(self.END * s)
+        (g1, b1), (g2, b2) = (self._colour(I, c, x, s) for x in (bar[0] + e, bar[1] - e))
+        return 0.45 < g1 < 0.78 and b1 < 0.6 and g2 > g1 + 0.1 and b2 < 0.72     # orange, yellow
+
+    def fish(self, I, y0, y1, s, bar, last):
+        c = (y0 + y1) / 2
+        rows = lambda a, b: I[max(0, int(round(c + a * s))):max(0, int(round(c + b * s)))].astype(np.float32).mean(axis=2)
+        d = 5.0 * s
+
+        def post(L):                                        # darker than both its thin outlines
+            if L.shape[0] < 1:
+                return np.zeros(I.shape[1], np.float32)
+            k = max(1, int(round(2 * s)))
+            pad = np.pad(L, ((0, 0), (k, k)), mode="edge")
+            mid = np.mean([pad[:, i:i + L.shape[1]] for i in range(2 * k + 1)], axis=0)
+            side = np.minimum(*(np.max([np.roll(L, sg * int(q), axis=1) for q in {np.floor(d), np.ceil(d)}], axis=0)
+                                for sg in (1, -1)))
+            return (np.clip(side - mid - 4, 0, 16) / 16).mean(axis=0)
+        up, on, dn, off = post(rows(-31, -22)), post(rows(-16, 17)), post(rows(23, 28)), post(rows(32, 40))
+        # it goes from above the track to below it and ends there (a gap in the planks goes on)
+        score = 0.35 * up + 0.4 * on + 0.25 * dn - 0.15 * off
+        if last is not None:
+            score = score - 0.12 * np.minimum(1.0, np.abs(np.arange(score.size) - last) / (90 * s))
+        w = int(6 * s)
+        score[:w] = score[-w:] = 0
+        x = int(score.argmax())
+        if score[x] < 0.36 or on[x] < 0.3:
+            return None
+        near = np.arange(max(0, x - w // 2), min(score.size, x + w // 2 + 1))
+        v = np.clip(score[near] - 0.5 * score[x], 0, None)
+        return float((near * v).sum() / max(1e-6, v.sum()))
+
+
+class Requiem(Apollo):
+    name = "requiem"
+    END = 37.5
+
+    def _plane(self, I, s):
+        """Black arrows on a bar that gets lighter from top to bottom: how much darker than their row."""
+        G = I[..., 1].astype(np.float32)
+        k = max(3, int(24 * s))
+        c = np.cumsum(np.pad(G, ((0, 0), (k + 1, k)), mode="edge"), axis=1)
+        return (c[:, 2 * k + 1:] - c[:, :-2 * k - 1]) / (2 * k + 1) - G
+
+    def sure(self, I, y0, y1, s, bar):
+        c, p = (y0 + y1) // 2, int(56 * s)
+        a, b = bar[0] + p, bar[1] - p
+        if self.score < 1.3 or b - a < 10 * s:
+            return False
+        glass = lambda u, v: float(np.median(I[c + int(u * s):c + int(v * s), a:b].max(axis=2)))
+        top, low = glass(-14, -7), glass(8, 15)
+        _, bare = self.parts(I, y0, y1, s, bar, 0.02)       # lighter below, on a dark track
+        return low > 115 and low > 1.2 * top and (bare.shape[1] <= 20 * s or float(np.median(bare.max(axis=2))) < 0.75 * low)
+
+
+SKINS = {DIVINITY_MODE: (Angel, Devil), FAIRY_MODE: (Fairy,), APOLLO_MODE: (Apollo,), REQUIEM_MODE: (Requiem,)}
 
 
 class SkinVision(ReelVision):
@@ -345,7 +495,7 @@ class SkinVision(ReelVision):
         sse = c2[:, -1:] - na * ma * ma - nb * mb * mb
         k = np.argmin(sse, axis=1)
         r = np.arange(len(k))
-        ok = (np.sqrt(np.maximum(sse[r, k], 0) / n) < 9) & (ma[r, k] - mb[r, k] > 28) & (mb[r, k] < 95)
+        ok = (np.sqrt(np.maximum(sse[r, k], 0) / n) < self._skin.flat) & (ma[r, k] - mb[r, k] > 28) & (mb[r, k] < 95)
         best = None
         for a, b in _runs(ok, 0):
             q = k[a:b + 1]

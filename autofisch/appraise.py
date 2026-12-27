@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from . import screentext
-from .mutations import KNOWN, find, maybe
+from .mutations import COLOURS, KNOWN, OUTLINED, ROLLED, find, maybe
 from .screentext import Line, plain
 from .win32_utils import (ensure_roblox_cast_ready, find_roblox_client_rect, is_roblox_foreground, key_tap,
                           move_and_click)
@@ -241,6 +241,160 @@ def _has_weight(img: np.ndarray, square: Tuple[int, int, int]) -> bool:
     return float(((np.abs(top - 178) < 14) & (top - p.min(axis=2) < 22)).mean()) > 0.06
 
 
+# ---- tags in the dark: Darkened, Scorched, Abyssal ... are hardly lighter than the square, but each tag
+# always has its own colour and a black outline, so look for one colour at a time.
+def _in_colour(tile: np.ndarray, colour) -> np.ndarray:
+    """How much of each pixel is letters of this colour (RGB): 0 = none, 1 = all."""
+    line = 18.0                               # the outline
+    p, c = tile - line, np.array(colour, np.float32) - line
+    n = max(1.0, float(np.linalg.norm(c)))
+    part = p @ c / n ** 2
+    off = np.linalg.norm(p - part[..., None] * c, axis=2)
+    return np.clip(part, 0, 1) * np.clip(1 - off / 30, 0, 1)
+
+
+def _shades(name: str) -> List[Tuple[int, int, int]]:
+    c = COLOURS[name]
+    return list(c) if len(c) == 1 else [tuple((a + b) // 2 for a, b in zip(*c)), *c]
+
+
+def _find_tag(tile: np.ndarray, name: str, read, sizes=(200, 340)) -> Optional[Line]:
+    """Where the tag `name` is written on the square (RGB, float), as parts of it."""
+    from PIL import Image, ImageFilter
+    shots = [255 - 255 * _in_colour(tile, c) for c in _shades(name)]
+    if name in OUTLINED:                      # the white line around the letters, and what is inside of it
+        low = tile.min(axis=2)
+        shots += [255 - np.clip((low - 60) * 1.6, 0, 255), np.clip((low - 60) * 1.6, 0, 255),
+                  255 - np.clip((low - 110) * 2.4, 0, 255)]
+        up = Image.fromarray(low.astype(np.uint8)).resize((4 * low.shape[1], 4 * low.shape[0]), Image.BICUBIC)
+        for k in (9, 13, 17):
+            shut = np.asarray(up.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))).astype(np.float32)
+            shots.append(255 - np.clip((shut - np.asarray(up)) * 1.6, 0, 255))
+    for shot in shots:
+        for size in sizes:
+            big = np.asarray(Image.fromarray(shot.astype(np.uint8)).resize((size, size), Image.BICUBIC))
+            for l in read(np.repeat(big[:, :, None], 3, axis=2), 1):
+                if find(l.text, [name]):
+                    return Line(name, l.x / size, l.y / size, l.w / size, l.h / size)
+    return None
+
+
+LETTER = 0.088                                # width of one letter of a fish's name, in squares
+
+
+def _last_row(img: np.ndarray, square: Tuple[int, int, int], name: str) -> bool:
+    """The end of the fish's name, in white, at the bottom of its square with the weight on top of it."""
+    if not _has_weight(img, square):
+        return False
+    wide = max(_row_width(img, square, y) for y in np.arange(0.70, 0.90, 0.03))
+    if name in ("", UNSEEN):
+        return wide > 0.15
+    words = name.split()
+    return any(0.62 < wide / (LETTER * len(" ".join(words[k:]))) < 1.5 for k in range(len(words)))
+
+
+def _open_part(t: int, readings, first: str, wanted: Sequence[str] = ()) -> np.ndarray:
+    """The part of a square where a tag can be that hasn't been read yet (True)."""
+    free = np.ones((t, t), bool)
+    free[:int(0.10 * t)] = free[int(0.76 * t):] = False
+    free[:int(0.22 * t), :int(0.20 * t)] = False         # the slot's number
+    free[:, :max(2, int(0.045 * t))] = free[:, -max(2, int(0.045 * t)):] = False      # its border
+    name = first.split() if first not in ("", UNSEEN) else []
+    for lines in readings:
+        for l in lines:
+            at, n = 0, max(1, len(l.text))
+            whole = name and alike(l.text, " ".join(name)) > 0.7
+            for word in l.text.split():
+                at = l.text.index(word, at)
+                x0, x1 = (l.x + l.w * q / n for q in (at, at + len(word)))
+                at += len(word)
+                if whole or find(word, KNOWN) and not find(word, wanted) or any(alike(word, w) > 0.7 for w in name):
+                    free[max(0, int((l.y - 0.02) * t)):int((l.y + l.h + 0.02) * t) + 1,
+                         max(0, int((x0 - 0.03) * t)):int((x1 + 0.03) * t) + 1] = False
+    return free
+
+
+def _cant_be(tile: np.ndarray, name: str, free: np.ndarray) -> bool:
+    """There isn't nearly enough of this tag's colour in the part that hasn't been read."""
+    if name in OUTLINED:
+        ink = (tile.min(axis=2) > 72) & (tile.max(axis=2) - tile.min(axis=2) < 45)
+    else:
+        ink = np.max([_in_colour(tile, c) for c in _shades(name)], axis=0) > 0.45
+    ink &= free
+    t = len(tile)
+    rows = max(3, int(0.17 * t))              # the best band as high as one row of words
+    cols = max(int(ink[y:y + rows].any(axis=0).sum()) for y in range(0, t - rows, 2))
+    return cols < 0.30 * 0.075 * min(12, len(name)) * t
+
+
+def _all_read(readings, own: Sequence[str]) -> bool:
+    """Every row of words was read, except for the end of the name if the weight is on top of it. The rows
+    are around the same height of every square, so a row that is missing above them shows."""
+    rows: List[float] = []
+    ends = []
+    for l in sorted((l for q in readings for l in q), key=lambda l: l.y + l.h / 2):
+        y = l.y + l.h / 2
+        mine = [o for w in l.text.split() for o in own if alike(w, o) > 0.7]
+        if not mine and not find(l.text, KNOWN):
+            continue
+        if own and own[-1] in mine:
+            ends.append(y)
+        if not rows or y - rows[-1] > 0.10:
+            rows.append(y)
+    if not rows or max(np.diff(rows), default=0) > 0.27:
+        return False
+    last = 2 * 0.52 - rows[0]                 # where the name has to end
+    if ends:
+        return abs(last - float(np.median(ends))) < 0.08
+    return last > 0.76 and last - rows[-1] < 0.27
+
+
+def _by_colour(img: np.ndarray, square: Tuple[int, int, int], first: str, wanted: Sequence[str], read,
+               readings, out: Label) -> Label:
+    """The held fish again, one colour at a time. A fish has one mutation at most: as soon as that is known
+    nothing else on it matters. If it can't be found: better stop than roll over a wanted one."""
+    x, y, t = square
+    ours = [w for w in first.split() if len(w) > 2] if first != UNSEEN else []
+    if not out.name and not _last_row(img, square, first) and not (_has_weight(img, square) and any(
+            alike(w, o) > 0.75 for q in readings for l in q for w in l.text.split() for o in ours)):
+        return out                            # not surely our fish
+    tile = img[y:y + t, x:x + t, 2::-1].astype(np.float32)
+    free = _open_part(t, readings, out.name or first, wanted)
+    extra = []                                # tags that aren't rolled, but dark as well
+    for tag in ("Alpha", "Naughty"):
+        if not any(find(l.text, [tag]) for q in readings for l in q) and not _cant_be(tile, tag, free):
+            extra += filter(None, [_find_tag(tile, tag, read)])
+    if extra:
+        readings = [*readings, extra]
+        free = _open_part(t, readings, out.name or first, wanted)
+    read_well = extra + [l for q in readings for l in q if all(find(w, KNOWN) for w in l.text.split())]
+    known = lambda l: any(abs(l.y + l.h / 2 - e.y - e.h / 2) < 0.06 and l.x > e.x - 0.08 and l.x + l.w < e.x + e.w + 0.08
+                          for e in read_well)
+    name = out.name or first or UNSEEN
+    own = first.split() if first not in ("", UNSEEN) else [] if name == UNSEEN else name.split()
+    said = [" ".join(w for w in l.text.split() if all(alike(w, o) < 0.7 for o in own)) for q in readings for l in q]
+    for tag in (*wanted, *ROLLED):            # it was read, only the rest of the square wasn't clear
+        if any(find(text, [tag]) for text in said):
+            return Label(name, [tag], out.weight)
+    colour = [w for w in wanted if w in COLOURS]
+    maybes = [w for w in colour if not _cant_be(tile, w, free)]
+    # words on it that are no tag and no part of the name could be a wanted one, badly read
+    odd = any(len(plain(w)) >= 4 and not find(w, KNOWN) and not re.search(r"\d|k.?$", w, re.I)
+              and not any(plain(w)[1:-1] in o or alike(w, o) > 0.5 for o in own)
+              for q in readings for l in q if l.y + l.h / 2 < 0.76 and not known(l) for w in l.text.split())
+    clear = len(colour) == len(wanted) and not maybes and not odd
+    if clear and out.name and not out.hidden:
+        return out
+    for tag in maybes + [r for r in ROLLED if r not in maybes and not _cant_be(tile, r, free)]:
+        if _find_tag(tile, tag, read):
+            return Label(name, [tag], out.weight)
+    if clear and _all_read(readings, own):    # no mutation at all
+        tags = dict.fromkeys(find(w, KNOWN) for q in readings for l in q for w in l.text.split()
+                             if find(w, KNOWN) and all(alike(w, o) < 0.7 for o in own))
+        return Label(name, [" ".join(tags)] if tags else [], out.weight)
+    return Label(name, out.tags, out.weight, hidden=True)
+
+
 def _name_covered(img: np.ndarray, square: Tuple[int, int, int], readings, first: str) -> Label:
     """Three tags push the fish's name down onto the weight ("Moonst2.1Kg"). The rows above it can
     still be read; the last one has to be as wide as the rest of the name, so no tag hides there."""
@@ -274,14 +428,21 @@ def _name_covered(img: np.ndarray, square: Tuple[int, int, int], readings, first
     return Label(seen[0][0], [t for _, t in seen if t])
 
 
-def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None, first: Optional[str] = None) -> Label:
+def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None, first: Optional[str] = None,
+                wanted: Sequence[str] = ()) -> Label:
     """A fish on its square (left, top, size) in the hotbar or the bag. img: BGR.
     first: the fish's name if known, "" = it is a fish; then its name may be covered by the weight."""
     read = read or screentext.read
     readings = _read_square(img, *square, read)
     out = _read_fish(img, square, readings, read)
+    if first is not None and out.name:        # the real name is under the weight: that is a tag in white
+        tag = find(out.name, KNOWN)
+        if tag and tag not in first.title() and len(out.name) < len(tag) + 3:
+            out = Label()
     if first is not None and (not out.name or first and alike(out.name[-len(first):], first) < 0.5):
         out = _name_covered(img, square, readings, first)
+    if first is not None and wanted and (out.hidden or not any(find(tag, ROLLED) for tag in out.tags)):
+        out = _by_colour(img, square, first, wanted, read, readings, out)
     out.pic = _corner(img, square).max(axis=2) if out.name else None
     return out
 
@@ -289,7 +450,11 @@ def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None, first:
 def _read_fish(img: np.ndarray, square: Tuple[int, int, int], readings, read) -> Label:
     kilo = lambda text: re.search(r"[\d.,]+ ?k\w{0,2}$", text, re.I)      # the border can cut the g
     names, weights, tags, low = [], [], [], []
+    blurry = _has_weight(img, square)         # "1.4Kg" read as "1 LKq": it is there, only not to be trusted
     for lines in readings:
+        if blurry:
+            lines = [l for l in lines if kilo(l.text) or not (l.x > 0.45 and l.y + l.h / 2 > 0.80
+                                                              and re.search(r"k.{0,2}$", l.text, re.I))]
         weights += [re.match(r"[\d.,]+", m.group(0)).group(0) + "Kg" for m in (kilo(l.text) for l in lines) if m]
         lines = sorted((l for l in lines if not kilo(l.text)), key=lambda l: l.y)
         words = [w for l in lines for w in _coloured(img, *square, l)]
@@ -306,9 +471,9 @@ def _read_fish(img: np.ndarray, square: Tuple[int, int, int], readings, read) ->
         if last:
             tags.append(" ".join(w for w, _ in words[:last]))
     name = max(names, key=lambda n: (names.count(n), len(n)), default="")
-    if len(name) < 3 or not weights:          # a rod or a tool, no fish
+    if len(name) < 3 or not (weights or blurry):          # a rod or a tool, no fish
         return Label()
-    out = Label(name, tags, max(weights, key=weights.count), sum(low) * 2 > len(low))
+    out = Label(name, tags, max(weights, key=weights.count, default=""), sum(low) * 2 > len(low))
     if out.hidden:                            # "Naughty" is dark red on black: only the colour, much brighter
         x, y, t = square
         p = img[max(0, y - 1):y + t + 1, max(0, x - 1):x + t + 1].astype(np.int16)
@@ -442,7 +607,7 @@ class AutoAppraiser:
         if self._slot is not False:           # keep to one place: they are written differently
             whole = np.asarray(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
             slot = held_slot(whole)
-            label = read_square(whole[:, :, :3], slot, None, self._first or "") if slot else Label()
+            label = read_square(whole[:, :, :3], slot, None, self._first or "", self.wanted) if slot else Label()
             if label.name and (not self._first or self._is_it(label)):
                 self._slot, self._at = True, slot
                 if self._twins is None and label.name != UNSEEN:       # another fish with this name: never mix them up
@@ -462,7 +627,8 @@ class AutoAppraiser:
     def _put_away(self, whole: np.ndarray, W: int) -> Optional[Label]:
         """The fish is no longer in the hand: look for it in the hotbar."""
         for slot in [self._at] + ([] if self._twins else other_slots(self._at, W)):
-            label = read_square(whole[:, :, :3], slot, None, self._first if slot == self._at else None)
+            label = read_square(whole[:, :, :3], slot, None, self._first if slot == self._at else None,
+                                self.wanted)
             if self._is_it(label):
                 self._at, label.held = slot, False
                 return label
@@ -525,7 +691,7 @@ class AutoAppraiser:
             return ("can't see your fish - put it in a hotbar slot, hold it "
                     "and keep the bag open"), label
         if label.hidden or any(maybe(t, self.wanted) for t in label.tags):
-            return "there may be a mutation I can't read - check your fish!", label
+            return "this may be a mutation you picked, but I can't read it - check your fish!", label
         if not label.held:
             return "the game put your fish away - hold it again and press Start", label
         return None, label                    # nothing new

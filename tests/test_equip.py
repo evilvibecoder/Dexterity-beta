@@ -212,6 +212,7 @@ def bag_stop_anywhere_no_more_input():
         g = Game(owned=["Poseidon's Lance"]); g.stop_at = 100 + k * .1
         g.equip("poseidon's lance", full=True)
         inputs = [e for e in g.after_stop if e[0] != "ready"]
+        if inputs[-2:] == [("key", 13), ("key", 50)]: inputs = inputs[:-2]        # it closes the bag behind itself
         if len(inputs) > 1 or g.cur not in ("Flimsy Rod", "Poseidon's Lance"): bad.append((k / 10, len(inputs), inputs[:3], g.cur))
     assert not bad, f"{len(bad)} stop times kept sending input, e.g. {max(bad, key=lambda b: b[1])}"
 
@@ -498,7 +499,7 @@ def appraise_slot_never_clicks_blind():
         r = appr_want([img], ["Mourned"])
         if r is None: return
         assert r[1] == 0 and "can't see your fish" in r[2], r
-    for tags, dark in ((["Mourned"], 0), (["Shiny", "Mourned"], 1), (["Mourned", "Hexed"], 0)):
+    for tags, dark in ((["Mourned"], 0), (["Shiny", "Mourned"], 1), (["Mourned", "Alpha"], 0)):
         a, n, why = appr_want([B(kg="1.7Kg"), B(tags, dark=dark), B(kg="9.4Kg")], ["Mourned"]); assert n == 1 and why != "done", (tags, dark, n, why)
     a, n, why = appr_want([B()], ["Mourned"]); eq(n, 3, why); assert "nothing changes" in why, why
 
@@ -539,6 +540,22 @@ def appraise_name_under_the_weight():
     r = appr_want([B(["Shiny"], "Moonstone"), T3("Mourned", "2.6Kg", dark=2), B([], "Moonstone", "9Kg")], ["Mourned"]); assert r[1] == 1 and r[2] != "done", ("a tag too dark to read is never rolled over", r)
     im = B(["Starforged", "Spirit"], "Halibut Harpoon", None); l = A.read_square(im, A.held_slot(im), None, ""); eq(l.name, "", "a rod with four lines is no fish")
     im = T3("Mourned", "2.1Kg"); l = A.read_square(im, A.held_slot(im), None, "cod"); eq(l.name, "", "another name is too short for that row")
+
+@test
+def appraise_tags_in_the_dark():
+    """Darkened, Scorched, Abyssal, Alpha ... are nearly as dark as the square, and the name is under the weight."""
+    from autofisch import screentext; from autofisch.mutations import find
+    import faketile
+    if screentext.available() or not faketile.FONTS: print("   (no text reader or no Roblox here: skipped)"); return
+    SS = ["Shiny", "Sparkling"]
+    for tags, size in ((SS + ["Darkened"], 67), (SS + ["Alpha", "Scorched"], 67), (SS + ["Alpha", "Abyssal"], 67), (SS + ["Alpha", "Albino"], 67),
+                       (SS + ["Mourned"], 60), (SS + ["Big", "Mourned"], 72), (SS + ["Alpha", "Mourned"], 91), (["Darkened"], 67), (SS + ["Entrenched"], 67)):
+        im, square, _ = faketile.tile(tags, "Moonstone", "2.1Kg", size)
+        l = A.read_square(im, square, None, "moonstone", [tags[-1]]); assert any(find(x, [tags[-1]]) for x in l.tags), ("the wanted one is seen", tags, size, l)
+        other = "Mourned" if tags[-1] != "Mourned" else "Petrified"
+        l = A.read_square(im, square, None, "moonstone", [other]); assert l.name and not l.hidden and not find(" ".join(l.tags), [other]), ("rolls on", tags, size, l)
+    im, square, _ = faketile.tile(SS + ["Alpha"], "Moonstone", "2.1Kg", 68); l = A.read_square(im, square, None, "moonstone", ["Mourned"])
+    assert l.name and not l.hidden, ("no mutation", l)
 
 @test
 def appraise_squares_on_a_real_bag():

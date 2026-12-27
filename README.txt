@@ -1,5 +1,5 @@
-Dexterity v1.3  -  Fisch auto fish, by elderclock
-=================================================
+Dexterity v1.3.1  -  Fisch auto fish, by elderclock
+===================================================
 
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
 presses normal mouse/keyboard input - it never touches the game itself.
@@ -15,20 +15,25 @@ Quick start
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
   - Pinion's Aria (beta): follows the fish and keeps falling notes inside the bar.
-  - 38 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
+  - 39 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
     Aurora, Voyager, Fallen Divinity, Evil Pitchfork, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, Lemonade
     Serenade, the Oaths and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
     fits the rod's lure speed, and the rod's bar size (30% + Control), which is used to throw
     out look-alikes in the scenery. Type in the Rod list to search.
-    Not supported yet: Tranquility Rod (4-lane rhythm game), Requiem (extra clicks delete the
-    fish).
+    Not supported yet: Tranquility Rod (4-lane rhythm game).
   - Bellona's Waraxe reels both fish at once: left mouse button for the left one, right mouse
     button for the right one. Leave the mouse alone while it does.
   - Stellarwave Melody clicks the zodiac signs in order while it keeps the fish covered.
-  - Fallen Divinity (angel and devil) and Black Fairy have reels of their own: pick their preset.
+  - Fallen Divinity (angel and devil), Black Fairy and Apollo's Sunshot have reels of their own:
+    pick their preset.
+  - Requiem: pick its preset. Every click adds progress there, but quick ones snap the line, so
+    it clicks slowly and evenly. Smooth reeling makes no difference for it. If your line snaps
+    anyway, tell me on Discord.
   - Oppressor parries the balls by itself: it covers the landing spot and right-clicks (the game's
     default key for it). Its rod can't be got in the game any more.
-    These five rods were made from videos and pictures, not tried with the real rods.
+    These seven rods were made from videos and pictures, not tried with the real rods.
+  - Ruinous Oath and Luminescent Oath: follows the bar while it shrinks (and turns red) on a
+    perfect catch.
   - Lemonade Serenade has its own reel (wooden track, lemon bar): pick its preset, Auto can't
     read it. It follows the bar while holding squeezes it, and keeps holding for lemons when
     the fish stays covered anyway.
@@ -44,6 +49,8 @@ Auto-equip
   want to hold the rod yourself. "Auto / any rod" doesn't turn it on.
   On start it opens the Equipment Bag (key 2), searches the name in the EQUIP box
   on Home, clicks Equip, closes the bag and holds slot 1. Close your bag before you start.
+  Another rod in your hand than the picked one? Its reel is read all the same.
+  Switching it on or off while you fish counts from the next Start on.
   It does this once per start, and again if the rod re-check below finds no bites.
 
 Perfect cast
@@ -113,7 +120,7 @@ Themes
   editor themes. Tuning > Theme image lets you put your own picture on a theme.
 
 Sharing
-  Share Dexterity_v1.3.zip (the exe + this readme). Don't share the files that appear next to
+  Share Dexterity_v1.3.1.zip (the exe + this readme). Don't share the files that appear next to
   the exe after you use it: fischmacro_ui.json holds your webhook URL, fisch_debug has
   screenshots of your game, theme_images has your pictures.
 

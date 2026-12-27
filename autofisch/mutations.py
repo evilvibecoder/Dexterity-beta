@@ -8,6 +8,7 @@ beebom.com/all-fisch-mutations ("Appraisable" column) for the events and attribu
 """
 from __future__ import annotations
 
+import re
 from difflib import SequenceMatcher
 from typing import Iterable, Optional, Sequence, Tuple
 
@@ -64,6 +65,22 @@ Unlucky, Upside Down, Veilfallen, Venomous, Verdant, Vitalic, Wicked, Wisp, With
 Zeus's Infliction, Zeus's Storm, Northstar, Northstarry, Holly, Squalled, Alpha, Angelic""".replace("\n", " ").strip().split(", "))
 KNOWN = tuple(n for g in (MUTATIONS, EVENT_MUTATIONS, ATTRIBUTES) for n, _ in g) + OTHERS
 
+# The colour each one is written in (fischipedia.org/wiki/Mutations, 27 December 2026); two = from left to right.
+_HEX = """Petrified 8c8880, Gusty c6e9ff, Mourned 0a1427, Shrouded 364335, Bioluminescent 254a1f 7ee3ff, Fallen 626056,
+Abyssal 0c0fd4, Mythical ff5294, Spirit 625195, Greedy ffc226, Boreal 362e27, Crimson 912222, Entrenched 28314a 333c73,
+Vined 78ce7a, Fossilized d0b5ff, Hexed a60000, Scorched 471e11, Honey ffb433, Lunar bda9ff, Midas ff9a47,
+Electric fff563, Coral de9bff, Silver ceeeff, Glossy 92e2ff, Albino fcfeff, Darkened 3a3d3e, Frozen 83ffe6,
+Mosaic fbc1ff, Negative 7567e2, Translucent 87ffbf, Amber ff7433, Poisoned 674991, Decayed 3f3b4b,
+Super-Tanned 3e120c, Popsicle 00c8ff, Birthday dabc91, Jingle Bell ffd966, Paradise ff8e5a ff89c2, Liberty ff0000 0000ff,
+Sweet ffb0e1, Tropical 5adc3c 53cbff, Summer ffeb7b, Lucky Gold 9fff39 ffde7c, Beached ffcc7b, Eerie 54d372,
+Frightful 7b68a5, Gravy 55311f, Spooky dc9751, Gingerbread 8c462b, Merry 16831a, Peppermint ff4949, Minty 80ffb9,
+Awesome ff0000, Ghastly 61ff5e, Sinister c8582c, New Years fffb95, Festive ff7c7c, Jolly 105e13, Beachy ffd99d,
+Tanned a24a34, Shiny fff0bc, Sparkling fff0bc, Big 8bff89, Giant 8bff89, Alpha 4b8aff, Naughty 421111, Nice 8aff92"""
+COLOURS = {n.strip(): tuple(tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) for h in hexes.split())
+           for n, hexes in (re.match(r"\s*(.*?)((?: [0-9a-f]{6})+)$", e).groups() for e in _HEX.replace("\n", " ").split(","))}
+OUTLINED = ("Mourned", "Decayed")            # dark letters with a white line around them
+ROLLED = tuple(n for g in (MUTATIONS, EVENT_MUTATIONS) for n, _ in g)       # a fish has one of these at most
+
 _LOOKS = str.maketrans({"0": "o", "1": "l", "i": "l", "j": "l", "5": "s", "8": "b", "6": "g", "9": "g"})
 
 
@@ -102,6 +119,10 @@ def find(text: str, wanted: Sequence[str]) -> Optional[str]:
         want = _key(name)
         for span in spans:
             got = _key(span)
+            if len(want) >= 11 and len(got) >= 9 \
+                    and min(_far(got, want[i:i + len(got)]) for i in range(max(1, len(want) - len(got) + 1))) <= 2 \
+                    and all(_far(got, _key(o)) > 2 for o in KNOWN if _key(o) != want):
+                return name                   # "(B)ioluminescen(t)" is wider than its square
             if not want or abs(len(got) - len(want)) > 2:
                 continue
             d = _far(got, want)

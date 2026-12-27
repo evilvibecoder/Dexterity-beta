@@ -14,9 +14,8 @@ Stats/passives: Fisch wiki (fischipedia.org) and public rod lists, Dec 2026. Gam
 change them. Rods whose minigame is a different game altogether (Pinion's notes, Halibut's
 harpoons, Lullaby's metronome, Astraeus, Olympian, Masterline, Glorp) keep their own profiles
 in fisch_macro.ROD_PROFILES. Rods here with a reel of their own: Lemonade Serenade (lemon.py),
-Fallen Divinity and Black Fairy (skins.py), Bellona's Waraxe (waraxe.py), Stellarwave Melody
-(stellar.py), Oppressor (oppressor.py). Not supported: Tranquility Rod (4-lane rhythm game), Requiem (extra clicks delete the
-fish).
+Fallen Divinity, Black Fairy, Apollo's Sunshot (skins.py), Requiem (skins.py, requiem.py), Bellona's Waraxe (waraxe.py), Stellarwave Melody
+(stellar.py), Oppressor (oppressor.py). Not supported: Tranquility Rod (4-lane rhythm game).
 """
 from __future__ import annotations
 
@@ -67,7 +66,7 @@ ROD_PRESETS: Dict[str, RodPreset] = {
                          "Idol's Judgement / Petrification bar above the track: ignored, keeps reeling"),
     "Dreambreaker": ("rod:dreambreaker", "dreambreaker", 120, 0.23,
                      "screen dims and controls flip after 40%: detects the flip and follows it"),
-    "Apollo's Sunshot": ("rod:apollo", "apollo", 80, 0.10, "charge meter above the bar: ignored"),
+    "Apollo's Sunshot": ("rod:apollo", "apollo", 80, 0.10, "reads its own reel; the charge meter goes off by itself"),
     "Cupid's Bow": ("rod:cupid", "cupid", 120, None, "charge meter above the bar: ignored"),
     "Poseidon's Lance": ("rod:poseidon_lance", "poseidon's lance", 85, 0.00,
                          "impales/stuns the fish, waves add progress"),
@@ -77,9 +76,14 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Merlin's Staff": ("rod:merlin", "merlin", 80, None, "control drops while on the fish"),
     "Luminescent Oath": ("rod:luminescent_oath", "luminescent oath", 85, None,
                          "bar shrinks on perfect catches: follows any width"),
+    "Requiem": ("rod:requiem", "requiem", 120, 0.10,
+                "own green reel: slow even clicks (each one adds progress), never quick ones - those snap the line"),
     "Ruinous Oath": ("rod:ruinous_oath", "ruinous oath", 95, None,
-                     "bar shrinks on perfect catches: follows any width"),
+                     "bar shrinks and turns red on perfect catches: follows it"),
 }
+
+# The bar of these gets smaller or bigger during the reel.
+RESIZES = ("rod:ruinous_oath", "rod:luminescent_oath", "rod:merlin", "rod:fabulous")
 
 # Search texts from v1.3 and older that also matched other rods: settings that still hold one get
 # the preset's full name instead.

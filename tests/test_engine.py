@@ -84,6 +84,122 @@ def preset_bar_size_changed_by_an_enchant():
     eq((r.tel.catches, s.fled), (s.won, 0), "caught, lost")
 
 
+def _other_rod(mode, width, bar_w=0.30):
+    s = quick(bar_w=bar_w, shakes=1)
+    r = Rig(s, expected_bar_width=width, detector_mode=mode)
+    assert r.run(fish(2), vmax=90), f"stuck: {r.tel}"
+    eq((r.tel.catches, s.fled), (s.won, 0), f"{mode}: caught, lost")
+
+
+@test
+def presets_read_other_rods_too_a():
+    """Auto-equip is off and another rod is in the hand: its reel is read all the same."""
+    _other_rod("pinion", 0.0)
+    _other_rod("lullaby", 0.0)
+    _other_rod("rod:heavens", 0.50, 0.25)
+
+
+@test
+def presets_read_other_rods_too_b():
+    _other_rod("rod:lemonade_serenade", 0.50)
+    _other_rod("rod:stellarwave_melody", 0.40)
+    _other_rod("rod:trident", 0.35, 0.65)
+
+
+@test
+def equip_never_over_a_reel():
+    """Started during a reel, or switched on during one: the bag stays shut until the fish is in."""
+    for late in (False, True):
+        s = quick(bar_w=0.40, win_rate=0.2, lose_rate=0.05, shakes=1)
+        r = Rig(s, auto_equip=not late, equip_rod="zeus rod")
+        if not late:
+            s.casts = 1
+            s.start_reel()
+        over = []
+
+        def hook(t):
+            if s.phase == "reel":
+                over.append(s.bag)
+                if late:
+                    r.cfg.auto_equip = True
+        s.hooks.append(hook)
+        assert r.run(fish(2), vmax=90), f"stuck: {r.tel}"
+        eq((any(over), r.tel.catches), (False, s.won), "bag over the reel, caught")
+        eq(any(k[1] == 0x32 for k in s.keys), not late, "the bag was used after it")
+
+
+@test
+def stop_in_the_bag_closes_it():
+    s = quick()
+    r = Rig(s, auto_equip=True, equip_rod="zeus rod")
+    assert r.run(lambda r: s.bag and s.typed > 2, vmax=60), "the bag never opened"
+    assert not s.bag, "the bag was left open"
+
+
+class Oath(Sim):
+    """Ruinous Oath on a perfect catch: the bar shrinks and turns red, slashes lie over the fish."""
+    start_w, end_w, over, until = 0.38, 0.15, 7.0, -1.0
+
+    def start_reel(self):
+        super().start_reel()
+        self.t0 = self.clock.t
+        self.next = self.t0 + 1
+        self.bar_w = self.start_w
+
+    def reel_step(self, dt, t):
+        self.bar_w = self.start_w + (self.end_w - self.start_w) * min(1, (t - self.t0) / self.over)
+        super().reel_step(dt, t)
+        if self.phase == "reel" and t >= self.next:
+            self.until, self.lean = t + 0.3, float(self.rng.uniform(0.5, 1.2))
+            self.next = t + float(self.rng.uniform(0.6, 1.8))
+
+    def draw(self, out, ox, oy, rw, rh):
+        if self.phase == "reel":
+            k = min(1, (self.clock.t - self.t0) / self.over)
+            c = int(245 - 115 * k)
+            self.bar_rgb = (248, c, c) if abs(self.fish - self.bar) <= self.bar_w / 2 else (84, 73, 58)
+            self.track_rgb = (40, 22, 18)
+        super().draw(out, ox, oy, rw, rh)
+        if self.phase == "reel" and self.clock.t < self.until:
+            u, tw = rh / 1080, 1034 * rh / 1369
+            cx, cy = rw / 2 - tw / 2 + self.fish * tw - ox, 0.857 * rh - oy
+            for y in range(int(max(0, cy - 60 * u)), int(min(out.shape[0], cy + 60 * u))):
+                h, x = (1 - abs(y - cy) / (62 * u)) * 9 * u, cx - (y - cy) * self.lean
+                out[y, max(0, int(x - h)):max(0, int(x + h + 1))] = (60, 8, 4)
+
+
+def _oath(**kw):
+    from autofisch.controller import ReelController
+    s = Oath(rect=(0, 0, 1280, 720), shakes=1, win_rate=0.07, lose_rate=0.10, **kw)
+    r = Rig(s, detector_mode="rod:ruinous_oath")
+    off, update = [], ReelController.update
+
+    def look(self, det, now):
+        if s.phase == "reel" and det.active and det.bar_center is not None:
+            off.append(max(abs(det.bar_center - s.bar), abs(det.bar_width - s.bar_w)))
+        return update(self, det, now)
+    ReelController.update = look
+    try:
+        assert r.run(fish(2), vmax=120), f"stuck: {r.tel}"
+    finally:
+        ReelController.update = update
+    eq((r.tel.catches, s.fled), (s.won, 0), "caught, lost")
+    off = sorted(off)[int(len(off) * 0.97)]
+    assert off < 0.01, f"the bar was read {off:.3f} off"
+    assert min(s.reel_inside) > 0.9, s.reel_inside
+    return f"bar at most {off:.4f} off, on the fish {min(s.reel_inside):.2f}"
+
+
+@test
+def shrinking_red_bar():
+    return _oath()
+
+
+@test
+def shrinking_red_bar_quickly():
+    return _oath(over=5.0, end_w=0.18, seed=3)
+
+
 @test
 def soak_a():
     return _soak(1)

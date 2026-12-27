@@ -1,5 +1,5 @@
 """
-Dexterity v1.3  -  Fisch auto fish, by elderclock
+Dexterity v1.3.1  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -62,7 +62,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.3"
+VERSION = "1.3.1"
 AUTHOR = "elderclock"
 BETA_TESTERS = ("noe_mei", "w1se")       # shown on the Credits page
 
@@ -825,6 +825,8 @@ class App:
         """The player's own choice: picking "Auto / any rod" later leaves it alone."""
         self.cfg.auto_equip = bool(on)
         self.ui.pop("preset_equip", None)
+        if on and self.bot.is_running:
+            self.log("Auto-equip counts from the next Start on.")
 
     def auto_equip_for_rod(self, mode):
         """A named rod turns Auto-equip on. "Auto / any rod" is no particular rod, so there it
