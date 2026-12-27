@@ -2,8 +2,9 @@
 import numpy as np
 
 
-def skin(img, ox, oy, rw, rh, kind, fish, bar, bar_w, prog=0.3, noise=0):
-    """Draw on img, a cut of the rw x rh window whose top left corner is (ox, oy)."""
+def skin(img, ox, oy, rw, rh, kind, fish, bar, bar_w, prog=0.3, noise=0, right=None):
+    """Draw on img, a cut of the rw x rh window whose top left corner is (ox, oy).
+    Apollo and Requiem: with the fish in the bar there is one arrow, the right one while the button is down."""
     u, H, W = rh / 1080.0, img.shape[0], img.shape[1]
     cx, cy, tw = rw / 2 - ox, 0.8567 * rh - oy, 0.404 * rw
     x0 = cx - tw / 2
@@ -21,6 +22,7 @@ def skin(img, ox, oy, rw, rh, kind, fish, bar, bar_w, prog=0.3, noise=0):
     if cy + 140 * u < 0 or cy - 90 * u > H:
         return
     bl, br, fx = x0 + (bar - bar_w / 2) * tw, x0 + (bar + bar_w / 2) * tw, x0 + fish * tw
+    one = right if right is not None and abs(fish - bar) <= bar_w / 2 else None
     if kind == "angel":
         box(x0 - 20 * u, cy - 24 * u, x0 + tw + 20 * u, cy + 24 * u, (248, 248, 254))
         for side in (x0, x0 + tw - 60 * u):                                  # gold gems and swirls at the ends
@@ -66,6 +68,8 @@ def skin(img, ox, oy, rw, rh, kind, fish, bar, bar_w, prog=0.3, noise=0):
         box(bl, cy - 20 * u, bl + max(1, u), cy + 20 * u, g(0) * .6)
         box(br - max(1, u), cy - 20 * u, br, cy + 20 * u, g(1))
         for c, sg, k in ((bl + 36 * u, 1, 0), (br - 36 * u, -1, 1)):
+            if one is not None and one != (sg < 0):
+                continue
             for y in range(round(cy - 14 * u), round(cy + 14 * u)):
                 r = abs(y + .5 - cy) / u
                 a, b = (r - 17, r - 11) if r > 2.2 else (-14, 14)
@@ -83,6 +87,8 @@ def skin(img, ox, oy, rw, rh, kind, fish, bar, bar_w, prog=0.3, noise=0):
         for y in (cy - 22 * u, cy + 17 * u):
             box(bl, y, br, y + 4 * u, (100, 193, 160))
         for c, sg in ((bl + 37.5 * u, 1), (br - 37.5 * u, -1)):
+            if one is not None and one != (sg < 0):
+                continue
             for y in range(round(cy - 14 * u), round(cy + 14 * u)):
                 r = abs(y + .5 - cy) / u
                 a, b = (r - 17, r - 11) if r > 2.2 else (-14, 14)

@@ -1,4 +1,4 @@
-Dexterity v1.3.1  -  Fisch auto fish, by elderclock
+Dexterity v1.3.2  -  Fisch auto fish, by elderclock
 ===================================================
 
 Auto-fish macro for the Roblox game Fisch. It only looks at the screen and
@@ -120,7 +120,7 @@ Themes
   editor themes. Tuning > Theme image lets you put your own picture on a theme.
 
 Sharing
-  Share Dexterity_v1.3.1.zip (the exe + this readme). Don't share the files that appear next to
+  Share Dexterity_v1.3.2.zip (the exe + this readme). Don't share the files that appear next to
   the exe after you use it: fischmacro_ui.json holds your webhook URL, fisch_debug has
   screenshots of your game, theme_images has your pictures.
 

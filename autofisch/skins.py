@@ -302,14 +302,44 @@ class Fairy(_Skin):
 
 
 class Apollo(_Skin):
-    """Its bar changes with every charge and with the fish, the two arrows in it don't: they are always
-    36 px (at 1080p) from its ends, so they say where it is."""
+    """Its bar changes its colour with every charge and with the fish. What stays: its thin bright outline, and
+    the arrows 36 px (at 1080p) from its ends. Only one of them shows while the fish is in the bar, and the
+    marker can be on that one."""
     name = "apollo"
     flat = 20.0
     END = 36.0
 
     def __init__(self) -> None:
         self._shape = {}
+        self._last: Optional[Tuple[float, float]] = None
+        self._tips = (False, False)                         # which arrows were there
+
+    def _solid(self, I, c: float, s: float) -> np.ndarray:
+        """Columns where the bar is: it reaches 3 px further up and down than the track, up to its bright line."""
+        R = I[..., 0].astype(np.float32)
+        H = R.shape[0]
+
+        def row(d):
+            y = min(max(c + d * s, 0.0), H - 1.001)
+            k = int(y)
+            return R[k] * (k + 1 - y) + R[k + 1] * (y - k)
+        ok = []
+        for sg in (-1, 1):
+            ref, inn = row(sg * 14.5), row(sg * 18.0)
+            line = np.maximum(np.maximum(row(sg * 19.5), row(sg * 20.3)), row(sg * 21.0))
+            ok.append((line - ref > 22) & (inn - ref < 0.5 * (line - ref)))
+        return ok[0] & ok[1]
+
+    def _span(self, I, c: float, s: float) -> Optional[Tuple[int, int, float]]:
+        """(first, last column, how complete) of the bar without looking at its arrows."""
+        best = None
+        for q in (0.0, -0.5, 0.5, -1.0, 1.0, -1.5, 1.5):
+            m = self._solid(I, c + q, s)
+            for a, b in _runs(m, int(20 * s)):              # the marker cuts it in two
+                n = float(m[a:b + 1].mean())
+                if b - a > 70 * s and n > 0.75 and (best is None or n * (b - a) > 1.02 * best[2] * (best[1] - best[0])):
+                    best = (a, b, n)
+        return best
 
     def _arrow(self, s: float) -> np.ndarray:
         """The left arrow, as soft edged as it is on screen."""
@@ -362,15 +392,13 @@ class Apollo(_Skin):
 
     def rows(self, I, s):
         L, R = self._match(I, s)
-        e = self.END * s
-        out = []
-        for y in np.argsort(L.max(axis=1) + R.max(axis=1))[::-1][:6]:
-            a, b = int(L[y].argmax()), int(R[y].argmax())
-            if L[y, a] < 0.6 or R[y, b] < 0.6 or b - a < 20 * s:
-                continue
-            h = int(round(20 * s))
-            out.append((int(y) - h, int(y) + h))
-        return out[:3]
+        h, out = int(round(20 * s)), []
+        for y in np.argsort(np.maximum(L.max(axis=1), R.max(axis=1)))[::-1][:8]:
+            if max(L[y].max(), R[y].max()) < 0.6:
+                break
+            if all(abs(int(y) - h - a) > 1 for a, _ in out):
+                out.append((int(y) - h, int(y) + h))
+        return out[:4]
 
     def bar(self, I, y0, y1, s, width):
         c, m = (y0 + y1) // 2, int(round(16 * s)) + 2
@@ -379,20 +407,45 @@ class Apollo(_Skin):
         e, n = self.END * s, I.shape[1]
         a, b = int(L.argmax()), int(R.argmax())
         la, rb = float(L[a]), float(R[b])
-        self.score = la + rb
-        if la > 0.55 and rb > 0.55 and b - a > 20 * s and (not width or abs(b - a + 2 * e - width) < 8 * s):
-            l, r = a - e, b + e
-        elif width and max(la, rb) > 0.55:                  # the post is on the other one
+        fits = lambda w: not width or abs(w - width) < 8 * s
+        span, hit = self._span(I, (y0 + y1) / 2, s), None
+        if span is not None:                                # is there an arrow where it should be?
+            l, r, full = span
+            k = int(4 * s) + 1
+            near = lambda q, x: float(q[max(0, int(x) - k):max(1, int(x) + k + 1)].max())
+            tl, tr = near(L, l + e), near(R, r - e)
+            if max(tl, tr) > 0.55:
+                hit = (l, r)
+                if not fits(r - l) and max(tl, tr) > 0.55:  # the marker hides one end: trust the arrow's
+                    hit = (l, l + width) if tl >= tr else (r - width, r)
+                self.score, self._tips = max(tl, tr) + full, (tl > 0.55, tr > 0.55)
+        if hit is None and la > 0.55 and rb > 0.55 and b - a > 20 * s and fits(b - a + 2 * e):
+            hit, self.score, self._tips = (a - e, b + e), la + rb, (True, True)
+        if hit is None and width and span is not None and abs(span[1] - span[0] - width) < 24 * s:
+            l, r, full = span                               # no arrow at all, but it is as wide as the bar
+            if not fits(r - l) and self._last is not None:  # one end is hidden: the one that seems to have jumped
+                l, r = (l, l + width) if abs(l - self._last[0]) <= abs(r - self._last[1]) else (r - width, r)
+            hit, self.score, self._tips = (l, r), full, (False, False)
+        if hit is None and width and max(la, rb) > 0.6:
             l = a - e if la >= rb else b + e - width
-            r = l + width
-        else:
+            hit, self.score, self._tips = (l, l + width), max(la, rb), (la >= rb, la < rb)
+        if hit is None:
             return None
-        return max(0, int(round(l))), min(n - 1, int(round(r)))
+        self._last = hit
+        return max(0, int(round(hit[0]))), min(n - 1, int(round(hit[1])))
 
     def sure(self, I, y0, y1, s, bar):
         c, e = (y0 + y1) // 2, int(self.END * s)
-        (g1, b1), (g2, b2) = (self._colour(I, c, x, s) for x in (bar[0] + e, bar[1] - e))
-        return 0.45 < g1 < 0.78 and b1 < 0.6 and g2 > g1 + 0.1 and b2 < 0.72     # orange, yellow
+        if not any(self._tips) or self.score < 1.2:
+            return False
+        good = True                                         # orange on the left, yellow on the right
+        if self._tips[0]:
+            g, b = self._colour(I, c, bar[0] + e, s)
+            good &= 0.45 < g < 0.78 and b < 0.6
+        if self._tips[1]:
+            g, b = self._colour(I, c, bar[1] - e, s)
+            good &= 0.76 < g < 1.0 and b < 0.72
+        return good
 
     def fish(self, I, y0, y1, s, bar, last):
         c = (y0 + y1) / 2
@@ -434,10 +487,16 @@ class Requiem(Apollo):
         c = np.cumsum(np.pad(G, ((0, 0), (k + 1, k)), mode="edge"), axis=1)
         return (c[:, 2 * k + 1:] - c[:, :-2 * k - 1]) / (2 * k + 1) - G
 
+    def _solid(self, I, c, s):
+        """Its green glass."""
+        a = max(0, int(round(c + 5 * s)))
+        G = I[a:max(a + 1, int(round(c + 15 * s)))].astype(np.float32).mean(axis=0)
+        return (G[:, 1] - G[:, 0] > 35) & (G[:, 1] > 95)
+
     def sure(self, I, y0, y1, s, bar):
         c, p = (y0 + y1) // 2, int(56 * s)
         a, b = bar[0] + p, bar[1] - p
-        if self.score < 1.3 or b - a < 10 * s:
+        if not any(self._tips) or self.score < 1.3 or b - a < 10 * s:
             return False
         glass = lambda u, v: float(np.median(I[c + int(u * s):c + int(v * s), a:b].max(axis=2)))
         top, low = glass(-14, -7), glass(8, 15)

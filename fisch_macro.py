@@ -1,5 +1,5 @@
 """
-Dexterity v1.3.1  -  Fisch auto fish, by elderclock
+Dexterity v1.3.2  -  Fisch auto fish, by elderclock
 
 Macro for the Roblox game Fisch. It only reads the screen and sends normal
 mouse / keyboard input; it never touches the game's memory.
@@ -62,7 +62,7 @@ from autofisch.win32_utils import (
 )
 
 APP_NAME = "Dexterity"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 AUTHOR = "elderclock"
 BETA_TESTERS = ("noe_mei", "w1se")       # shown on the Credits page
 

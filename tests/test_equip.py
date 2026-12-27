@@ -455,7 +455,7 @@ def appraise_wanted_never_clicks_blind():
     a, n, why = appr_want([L(), blank], ["Midas"]); eq(n, 1); assert "can't see" in why, why
     a, n, why = appr_want([L(), L(banner="The morning has arrived!")], ["Midas"]); eq(n, 1, why)
     a, n, why = appr_want([L(), L(junk=True, kg="3Kg")], ["Midas"]); eq(n, 1, why); assert "can't read" in why, why
-    a, n, why = appr_want([L()], ["Midas"]); eq(n, 3, why); assert "nothing changes" in why, why
+    a, n, why = appr_want([L()], ["Midas"]); eq(n, 15, why); assert "nothing changes" in why, why
     from autofisch import screentext
     with Patch(screentext, available=lambda: "no language"):
         n = []; d = []
@@ -463,7 +463,7 @@ def appraise_wanted_never_clicks_blind():
             b = A.AutoAppraiser((.4, .6), None, None, 5, 1, lambda m: None, d.append, wanted=["Midas"]); b.start(); b._th.join(5)
         assert not n and "can't read text" in d[0], (n, d)
 
-def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=None, rod=False, at=None, twin=None):
+def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=None, rod=False, at=None, twin=None, cash=None):
     """A bag that covers the label over the character, and the hotbar: the slot in the hand has a white border."""
     from PIL import Image, ImageDraw, ImageFont
     W = H * 16 // 9; im = Image.new("RGB", (W, H), (150, 152, 150)); d = ImageDraw.Draw(im); t = int(.0665 * H); f = lambda k: ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", int(k * t))
@@ -479,6 +479,7 @@ def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=No
     y = int(.93 * H); hx = x + int(5 * 1.03 * t) if at is None else round(W / 2 + (at - 5) * 1.016 * t - t / 2); x = x if at is None else round(W / 2 - 4 * 1.016 * t - t / 2); tile(x, y, ["Abyssal", "Specter", "Rod"], None)
     tile(hx, y, list(tags) + name.split(), kg, cols)
     if twin: tile(round(W / 2 + (twin - 5) * 1.016 * t - t / 2), y, ["Midas"] + name.split(), "8Kg", [(250, 235, 170)])
+    if cash: d.text((.99 * W, .985 * H), f"{cash:,} C$", font=ImageFont.truetype("C:/Windows/Fonts/seguisbi.ttf", int(.028 * H)), fill=(255, 250, 200), anchor="rm")
     if held: q = x if rod else hx; d.rectangle((q, y, q + t - 1, y + t - 1), outline=(255, 255, 255), width=1 + (H < 1300))
     return np.asarray(im)[:, :, ::-1]
 
@@ -501,7 +502,7 @@ def appraise_slot_never_clicks_blind():
         assert r[1] == 0 and "can't see your fish" in r[2], r
     for tags, dark in ((["Mourned"], 0), (["Shiny", "Mourned"], 1), (["Mourned", "Alpha"], 0)):
         a, n, why = appr_want([B(kg="1.7Kg"), B(tags, dark=dark), B(kg="9.4Kg")], ["Mourned"]); assert n == 1 and why != "done", (tags, dark, n, why)
-    a, n, why = appr_want([B()], ["Mourned"]); eq(n, 3, why); assert "nothing changes" in why, why
+    a, n, why = appr_want([B()], ["Mourned"]); eq(n, 15, why); assert "nothing changes" in why, why
 
 @test
 def appraise_fish_put_away_by_the_roll():
@@ -556,6 +557,42 @@ def appraise_tags_in_the_dark():
         l = A.read_square(im, square, None, "moonstone", [other]); assert l.name and not l.hidden and not find(" ".join(l.tags), [other]), ("rolls on", tags, size, l)
     im, square, _ = faketile.tile(SS + ["Alpha"], "Moonstone", "2.1Kg", 68); l = A.read_square(im, square, None, "moonstone", ["Mourned"])
     assert l.name and not l.hidden, ("no mutation", l)
+
+@test
+def appraise_looks_the_same_but_isnt_stuck():
+    """A Driftwood weighs 0.6Kg every time and some things weigh nothing: a roll that changes nothing isn't a wrong button."""
+    B = lambda k, tags=(), kg="0.6Kg", name="Driftwood", col=None: bag_shot(tags, name, kg, cash=46454919 - 450 * k)
+    for kg in ("0.6Kg", None):
+        r = appr_want([B(k, kg=kg) for k in range(8)] + [B(8, ["Midas"], kg), B(9, kg=kg)], ["Midas"])
+        if r is None: return
+        eq((r[1], r[2]), (8, "got Midas!"), kg)
+        r = appr_want([B(0, kg=kg), B(1, ["Hexed"], kg), B(2, kg=kg), B(3, ["Midas"], kg), B(4, kg=kg)], ["Midas"]); eq((r[1], r[2]), (3, "got Midas!"), kg)
+        r = appr_want([B(0, kg=kg)], ["Midas"]); eq(r[1], 5, r[2]); assert "nothing changes" in r[2], r          # nothing paid: wrong button
+    r = appr_want([bag_shot((), "Specter Rod", None)], ["Midas"]); assert r[1] == 0 and "can't see your fish" in r[2], r
+    eq([A.kilo(t) for t in ("0.6Kg", "0.6K9.", "0.61<9.", "2.3K$'.", "1,204.5 Kg", "x3", "67", "Luck")], ["0.6", "0.6", "0.6", "2.3", "1,204.5", "", "", ""])
+
+@test
+def appraise_dark_tags_over_the_head():
+    """Darkened and Spirit over the character, where there is no square: seen when picked, rolled over when not."""
+    from autofisch.mutations import COLOURS
+    for H in (720, 1080, 1440):
+        for tag in ("Darkened", "Spirit", "Abyssal", "Scorched"):
+            L = lambda t=None, kg="0.6Kg": fish_label(t, "Driftwood", kg, COLOURS[tag][0], H)
+            r = appr_want([L(), L(kg="0.7Kg"), L(tag, "0.8Kg"), L(kg="0.9Kg")], ["Midas", tag])
+            if r is None: return
+            eq((r[1], r[2]), (2, f"got {tag}!"), (H, tag))
+
+@test
+def appraise_small_squares():
+    """A small Roblox window: the weight of a 52 px square is read as "0.61<9."."""
+    from autofisch import screentext; from autofisch.mutations import find
+    import faketile
+    if screentext.available() or not faketile.FONTS: print("   (no text reader or no Roblox here: skipped)"); return
+    for size in (52, 56, 60, 67):
+        for tags in ([], ["Darkened"], ["Spirit"], ["Shiny", "Darkened"], ["Big", "Spirit"]):
+            im, square, _ = faketile.tile(tags, "Driftwood", "0.6Kg", size); want = tags[-1:] or ["Darkened"]
+            l = A.read_square(im, square, None, "driftwood", want); assert l.name and not l.hidden, (size, tags, l)
+            eq(any(find(t, want) for t in l.tags), bool(tags), (size, tags, l.tags))
 
 @test
 def appraise_squares_on_a_real_bag():

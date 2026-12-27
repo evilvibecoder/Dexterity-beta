@@ -30,6 +30,7 @@ import numpy as np
 
 from . import screentext
 from .mutations import COLOURS, KNOWN, OUTLINED, ROLLED, find, maybe
+from .rodpresets import ROD_PRESETS
 from .screentext import Line, plain
 from .win32_utils import (ensure_roblox_cast_ready, find_roblox_client_rect, is_roblox_foreground, key_tap,
                           move_and_click)
@@ -72,6 +73,41 @@ TAG = (0.022, 0.050)                          # the mutation is this far above t
 ABOVE = (0.053, 0.075)                        # ... and then the player's name is pushed up to here
 
 
+_KILO = re.compile(r"(\d[\d.,]*?|[.,]\d+) ?(?:k|[1l|]<|<)\S{0,3}$", re.I)       # "0.6K9.", "0.61<9": small ones are misread
+
+
+def kilo(text: str) -> str:
+    """The number of a weight, "" if the text doesn't end in one."""
+    m = _KILO.search(text.strip())
+    return m.group(1).strip(".,") if m else ""
+
+
+# what a hotbar square can hold that is no fish: only that has no weight in most cases
+TOOLS = ("rod", "harpoon", "bag", "satchel", "whistle", "mirror", "balloon", "totem", "radar", "gps", "glider", "conch",
+         "potion", "lantern", "tidebreaker", "terminus", "crate", "relic", "key", "pickaxe", "flippers", "tank")
+_RODS = tuple(plain(v[1]) for v in ROD_PRESETS.values() if v[1])
+
+
+def is_tool(name: str) -> bool:
+    name = plain(name)
+    return any(w in TOOLS or any(alike(w, t) > 0.8 for t in TOOLS if len(t) > 4) for w in name.split()) \
+        or any(len(r) > 3 and f" {r} " in f" {name} " for r in _RODS)
+
+
+MONEY = (0.70, 0.93, 1.0, 1.0)                # your C$, bottom right (x0, y0, x1, y1)
+
+
+def read_money(img: np.ndarray, read=None) -> Optional[int]:
+    """Your C$, from that part of the window (BGR)."""
+    read = read or screentext.read
+    for scale in (1, 2):
+        for l in read(np.ascontiguousarray(img[:, :, :3]), scale):
+            m = re.search(r"(\d{1,3}(?:[., ]\d{3})+|\d+) ?[c(\u20ac][s$5]", l.text, re.I)
+            if m:
+                return int(re.sub(r"\D", "", m.group(1)))
+    return None
+
+
 def alike(a: str, b: str) -> float:
     return SequenceMatcher(None, plain(a), plain(b)).ratio()
 
@@ -90,10 +126,11 @@ class Label:
         return " ".join(t for t in (max(self.tags, key=self.tags.count, default=""), self.name, self.weight) if t)
 
     def same(self, other: "Label") -> bool:
+        if bool(self.tags) != bool(other.tags) or self.tags and alike(self.tags[0], other.tags[0]) <= 0.7:
+            return False
         if not (self.weight and other.weight) and self.pic is not None and other.pic is not None:
             return self.pic.shape == other.pic.shape and float(np.abs(self.pic - other.pic).mean()) < 6.0
-        return bool(self.weight) and self.weight == other.weight and bool(self.tags) == bool(other.tags) \
-            and (not self.tags or alike(self.tags[0], other.tags[0]) > 0.7)
+        return self.weight == other.weight
 
 
 def label_box(watch: Optional[Point]) -> Tuple[float, float, float, float]:
@@ -125,7 +162,7 @@ def _sharp(img: np.ndarray, y0: float, y1: float, cx: float, H: int) -> float:
     return float((np.abs(p[:, 2:] - 2 * p[:, 1:-1] + p[:, :-2]) > 30).mean())
 
 
-def read_label(img: np.ndarray, H: int, read=None) -> Label:
+def read_label(img: np.ndarray, H: int, read=None, wanted: Sequence[str] = ()) -> Label:
     """img: the part of the window with the label (BGR); H: height of the whole window."""
     read = read or screentext.read
     img = np.ascontiguousarray(img[:, :, :3])
@@ -161,6 +198,13 @@ def read_label(img: np.ndarray, H: int, read=None) -> Label:
     if not pushed:
         out.tags = []                         # that was the player's own name
     out.hidden = pushed and not out.tags
+    if wanted and not any(find(t, KNOWN) for t in out.tags):       # Darkened, Spirit ... hardly show there
+        y0, y1, x0, x1 = (int(max(0, q)) for q in ((ny - 0.054) * H, (ny - 0.012) * H, cx - 0.12 * H, cx + 0.12 * H))
+        part = img[y0:y1, x0:x1, ::-1].astype(np.float32)
+        for tag in (w for w in wanted if w in COLOURS) if part.size else ():
+            if _find_tag(part, tag, read, (int(1.5 * len(part)), int(2.5 * len(part)))):
+                out.tags, out.hidden = [tag], False
+                break
     return out
 
 
@@ -186,7 +230,7 @@ def _read_square(img: np.ndarray, x: int, y: int, t: int, read) -> List[List[Lin
     from PIL import Image
     crop = Image.fromarray(np.ascontiguousarray(img[max(0, y - 1):y + t + 1, max(0, x - 1):x + t + 1, ::-1]))
     out = []
-    for size in (200, 270, 340):
+    for size in (200, 270, 340) if t >= 58 else (270, 340, 420):
         k = size / t
         big = crop.resize((int(crop.width * k), int(crop.height * k)), Image.BICUBIC)
         got = read(np.ascontiguousarray(np.asarray(big)[:, :, ::-1]), 1)
@@ -238,7 +282,7 @@ def _has_weight(img: np.ndarray, square: Tuple[int, int, int]) -> bool:
     """A weight is grey; a rod with a long name has none."""
     p = _corner(img, square)
     top = p.max(axis=2)
-    return float(((np.abs(top - 178) < 14) & (top - p.min(axis=2) < 22)).mean()) > 0.06
+    return float(((np.abs(top - 178) < (14 if square[2] >= 58 else 28)) & (top - p.min(axis=2) < 22)).mean()) > 0.06
 
 
 # ---- tags in the dark: Darkened, Scorched, Abyssal ... are hardly lighter than the square, but each tag
@@ -258,9 +302,10 @@ def _shades(name: str) -> List[Tuple[int, int, int]]:
     return list(c) if len(c) == 1 else [tuple((a + b) // 2 for a, b in zip(*c)), *c]
 
 
-def _find_tag(tile: np.ndarray, name: str, read, sizes=(200, 340)) -> Optional[Line]:
+def _find_tag(tile: np.ndarray, name: str, read, sizes=()) -> Optional[Line]:
     """Where the tag `name` is written on the square (RGB, float), as parts of it."""
     from PIL import Image, ImageFilter
+    sizes = sizes or ((200, 340) if len(tile) > 62 else (200, 270, 340))
     shots = [255 - 255 * _in_colour(tile, c) for c in _shades(name)]
     if name in OUTLINED:                      # the white line around the letters, and what is inside of it
         low = tile.min(axis=2)
@@ -272,10 +317,11 @@ def _find_tag(tile: np.ndarray, name: str, read, sizes=(200, 340)) -> Optional[L
             shots.append(255 - np.clip((shut - np.asarray(up)) * 1.6, 0, 255))
     for shot in shots:
         for size in sizes:
-            big = np.asarray(Image.fromarray(shot.astype(np.uint8)).resize((size, size), Image.BICUBIC))
+            wide = round(size * tile.shape[1] / tile.shape[0])
+            big = np.asarray(Image.fromarray(shot.astype(np.uint8)).resize((wide, size), Image.BICUBIC))
             for l in read(np.repeat(big[:, :, None], 3, axis=2), 1):
                 if find(l.text, [name]):
-                    return Line(name, l.x / size, l.y / size, l.w / size, l.h / size)
+                    return Line(name, l.x / wide, l.y / size, l.w / wide, l.h / size)
     return None
 
 
@@ -448,14 +494,13 @@ def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None, first:
 
 
 def _read_fish(img: np.ndarray, square: Tuple[int, int, int], readings, read) -> Label:
-    kilo = lambda text: re.search(r"[\d.,]+ ?k\w{0,2}$", text, re.I)      # the border can cut the g
     names, weights, tags, low = [], [], [], []
     blurry = _has_weight(img, square)         # "1.4Kg" read as "1 LKq": it is there, only not to be trusted
     for lines in readings:
         if blurry:
             lines = [l for l in lines if kilo(l.text) or not (l.x > 0.45 and l.y + l.h / 2 > 0.80
                                                               and re.search(r"k.{0,2}$", l.text, re.I))]
-        weights += [re.match(r"[\d.,]+", m.group(0)).group(0) + "Kg" for m in (kilo(l.text) for l in lines) if m]
+        weights += [k + "Kg" for k in (kilo(l.text) for l in lines) if k]
         lines = sorted((l for l in lines if not kilo(l.text)), key=lambda l: l.y)
         words = [w for l in lines for w in _coloured(img, *square, l)]
         if not words:
@@ -471,7 +516,7 @@ def _read_fish(img: np.ndarray, square: Tuple[int, int, int], readings, read) ->
         if last:
             tags.append(" ".join(w for w, _ in words[:last]))
     name = max(names, key=lambda n: (names.count(n), len(n)), default="")
-    if len(name) < 3 or not (weights or blurry):          # a rod or a tool, no fish
+    if len(name) < 3 or not (weights or blurry) and is_tool(name):       # some items have no weight, a rod hasn't either
         return Label()
     out = Label(name, tags, max(weights, key=weights.count, default=""), sum(low) * 2 > len(low))
     if out.hidden:                            # "Naughty" is dark red on black: only the colour, much brighter
@@ -616,10 +661,16 @@ class AutoAppraiser:
                 return label
             if self._slot:
                 return self._put_away(whole, rw) or self._over_head(img, rh)
-        label = read_label(img, rh)
+        label = read_label(img, rh, None, self.wanted)
         if label.name:
             self._slot = False
         return label
+
+    def _money(self, sct, rect) -> Optional[int]:
+        rx, ry, rw, rh = rect
+        x0, y0, x1, y1 = MONEY
+        return read_money(np.asarray(sct.grab({"left": rx + int(x0 * rw), "top": ry + int(y0 * rh),
+                                               "width": int((x1 - x0) * rw), "height": int((y1 - y0) * rh)})))
 
     def _is_it(self, label: Label) -> bool:
         return bool(label.name and self._first) and alike(label.name[-len(self._first):], self._first) >= 0.5
@@ -635,7 +686,7 @@ class AutoAppraiser:
         return None
 
     def _over_head(self, img: np.ndarray, H: int) -> Label:
-        label = read_label(img, H)
+        label = read_label(img, H, None, self.wanted)
         return label if self._is_it(label) else Label()
 
     def _check(self, sct, before: Optional[Label]):
@@ -685,9 +736,18 @@ class AutoAppraiser:
                 continue
             unsure = False
             if before is not None and label.same(before):
+                if tries >= 3 and self._cash:  # paid, so that is the new result: it just looks like the last one
+                    now = self._money(sct, rect)
+                    if now is not None and 0.5 * self._cash < now < self._cash:
+                        self._paid = True
+                        return None, label
                 continue                      # the new result may not be there yet
             return None, label
         if not label.name:
+            rect = find_roblox_client_rect()
+            if rect is not None and rect[3] < 780:
+                return ("can't see your fish - the words are too small, make the Roblox window bigger, "
+                        "hold the fish and keep the bag open"), label
             return ("can't see your fish - put it in a hotbar slot, hold it "
                     "and keep the bag open"), label
         if label.hidden or any(maybe(t, self.wanted) for t in label.tags):
@@ -701,6 +761,8 @@ class AutoAppraiser:
         self._at: Optional[Tuple[int, int, int]] = None      # the fish's square in the hotbar
         self._twins: Optional[bool] = None    # the hotbar has another fish with the same name
         self._slot: Optional[bool] = None     # read the hotbar slot (True) or the label (False)
+        self._cash: Optional[int] = None      # your C$ before the roll
+        self._paid = False
         why, label = self._check(sct, None)
         if why:
             return why.replace("got ", "it already has ", 1) if why.startswith("got ") else why
@@ -718,6 +780,7 @@ class AutoAppraiser:
                 if why:
                     return why
                 continue
+            self._cash, self._paid = self._money(sct, rect), False
             move_and_click(*to_screen(rect, self.appraise_pt))
             if self._stop.wait(0.45):
                 return "stopped"
@@ -730,7 +793,8 @@ class AutoAppraiser:
             why, label = self._check(sct, before)
             if why:
                 return why
-            same = same + 1 if label.same(before) else 0
-            if same >= 3:
+            same = same + 1 if label.same(before) and not self._paid else 0
+            # some things weigh the same every time, or nothing at all: without C$ to go by, give it longer
+            if same >= (5 if self._cash else 15):
                 return "nothing changes on the fish - check the Appraise button and your C$"
         return "done"
