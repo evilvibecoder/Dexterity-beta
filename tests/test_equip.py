@@ -526,6 +526,21 @@ def appraise_fish_put_away_by_the_roll():
     r = run([(B(kg="1.7Kg"),) * 2, (B(["Hexed"], kg="3Kg", held=False),) * 2], back=False); assert r[0] == 1 and "put your fish away" in r[1] and r[2] == [4], r
 
 @test
+def appraise_name_under_the_weight():
+    """Three tags push the name onto the weight: a tester's run froze there."""
+    B = bag_shot; T3 = lambda t, kg, H=1009, n="Moonstone", **k: B(["Shiny", "Sparkling", t], n, kg, H=H, **k)
+    for H in (900, 1009, 1369):
+        S = lambda kg: B(["Shiny", "Sparkling"], "Moonstone", kg, H=H)
+        r = appr_want([S("1.1Kg"), T3("Albino", "2.1Kg", H), T3("Hexed", "2.4Kg", H), T3("Albino", "1.8Kg", H), T3("Mourned", "2.6Kg", H), S("9Kg")], ["Mourned"])
+        if r is None: return
+        eq(r[1:], (4, "got Mourned!"), H)
+        eq(appr_want([T3("Albino", "2.1Kg", H), S("1.4Kg"), T3("Mourned", "3.1Kg", H), S("9Kg")], ["Mourned"])[1:], (2, "got Mourned!"), ("covered from the start", H))
+        eq(appr_want([T3("Mourned", "2.1Kg", H)], ["Mourned"])[1:], (0, "it already has Mourned!"), H)
+    r = appr_want([B(["Shiny"], "Moonstone"), T3("Mourned", "2.6Kg", dark=2), B([], "Moonstone", "9Kg")], ["Mourned"]); assert r[1] == 1 and r[2] != "done", ("a tag too dark to read is never rolled over", r)
+    im = B(["Starforged", "Spirit"], "Halibut Harpoon", None); l = A.read_square(im, A.held_slot(im), None, ""); eq(l.name, "", "a rod with four lines is no fish")
+    im = T3("Mourned", "2.1Kg"); l = A.read_square(im, A.held_slot(im), None, "cod"); eq(l.name, "", "another name is too short for that row")
+
+@test
 def appraise_squares_on_a_real_bag():
     d = Path(os.environ.get("DEX_LABELS", "")) / "slot"
     if not os.environ.get("DEX_LABELS"): print("   (no real pictures given: skipped)"); return

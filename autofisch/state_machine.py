@@ -54,7 +54,7 @@ class BotTelemetry:
     roblox_found: bool = False
     detection: DetectionResult = field(default_factory=DetectionResult)
     control: Optional[ControlOutput] = None
-    message: str = "Ready. Press F6 to start."
+    message: str = "Ready. Press Start."
 
 
 class FishingBot:
@@ -148,7 +148,7 @@ class FishingBot:
         self._set_telemetry(
             state=BotState.STOPPED,
             holding_mouse=False,
-            message="Stopped. Press F6 to start again.",
+            message="Stopped.",
         )
 
     def reset_catches(self) -> None:

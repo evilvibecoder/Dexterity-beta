@@ -10,6 +10,7 @@ Quick start
   1. Run Dexterity.exe (Windows may warn about an unknown app: More info > Run anyway).
   2. Open Fisch and stand at the water.
   3. Pick your rod profile, then press F6 to start. F6 or F7 stops.
+     Other keys: the Keybinds page.
 
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
@@ -72,13 +73,12 @@ Auto Angler (the Angler tab)
 
 Auto Appraise (Appraise Anywhere gamepass)
   Home > Auto Appraise. Open your inventory with the fish selected, then point out the
-  Appraise button (and the Yes button if a pop-up asks) by pressing Set and hovering over it
-  for 3 seconds. Click the mutations you want: it reads your fish in the hotbar and
+  Appraise button by pressing Set and hovering over it for 3 seconds. Click the mutations you want: it reads your fish in the hotbar and
   stops as soon as the fish has one of them. Put the fish in a hotbar slot, hold it and open the bag. It also stops
   when it can't read the label, so it doesn't roll a good mutation away. Needs Windows' own text
   reader (English). If a roll puts the fish away, it takes it out again with its hotbar number.
   Without mutations picked it does all of them and doesn't stop for a good one.
-  Set how many appraisals at most; F7 stops it. Each appraisal costs C$.
+  Set how many appraisals at most. F8 starts and stops it, F7 stops everything; F6 is only for fishing. Each appraisal costs C$.
 
 Fake-bite protection
   A bite only counts when the same track, at the same place and with the same bar size, is

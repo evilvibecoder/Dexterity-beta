@@ -24,6 +24,17 @@ check("wait, number missed", P("I don't have any new joys yet. Come back in") ==
 check("half a sentence", P("Did you get the Sno") is None and P("Psst!") is None and P("I need you to find a Red") is None)
 check("hold", P("I don't see it. Hold out the Snook so I can see it.") == A.Say("hold", "Snook"))
 check("thanks", P('"Angler Quest" was completed!').kind == "thanks")
+for t, w in (("Angler {Quests/ Oid you get the Snook?", "Snook"), ("Did yau get the Red Snapper?", "Red Snapper"), ("tsl Oid you get the SnookO", "Snook"),
+             ("Did you get the Snoo k?", "Snook"), ("Oid yau get the Trout 1. [\"Yeah, here it is!", "Trout")):
+    check("misread ask: " + t, P(t) == A.Say("ask", w), P(t))
+for t, k in (("I don't have any new jabs yet. Come back in 113 seconds!", "wait"), ("I don't have any jobs yet- Como back in 113 seconds!", "wait"), ("don't have any new jors yet.", "wait"),
+             ("I need you Io find a Red Snapper in Moosewo d.", "need"), ("Alrightt well, come back vv'hen you're done", "bye"), ("Alright, well, come back when you ire done...", "bye"),
+             ("Why don't you corne back later for another j", "thanks"), ("Why don't you come bac later for another jo ?", "thanks")):
+    check("misread: " + t, P(t) is not None and P(t).kind == k, P(t))
+check("misread wait keeps the seconds", P("I don't have any new jabs yet. Come back in 113 seconds!").seconds == 113)
+for t in ("Did you get the Red", "Did you get the Bo", "Did you", "Talk Shipwright Not yet", "Hello you there?", "Yeah, here it is!"):
+    check("not a sentence: " + t, P(t) is None, P(t))
+check("the answer is enough when the fish is known", A.parse('l. "Yeah, here it is!"', "Snook") == A.Say("ask", "Snook") and A.parse("Did you get the Red", "Snook") is None)
 check("nothing", P("Shipwright Talk 36,801") is None)
 
 # ---------------------------------------------------------------- real pictures
@@ -43,6 +54,30 @@ if screentext.available() is None:
     bag = A.find_bag(L)
     f = A.fish_in(L, bag, "Walleye")
     check("one fish, weight not readable", len(f) == 1 and not f[0].plain and A.stacks(L, bag) == 1, (f, L))
+    class Pic:                              # a still picture instead of the game
+        def __init__(s, im): s.im = np.ascontiguousarray(np.asarray(im)[:, :, ::-1])
+        def rect(s): return (0, 0, s.im.shape[1], s.im.shape[0])
+        def ready(s): return True
+        def grab(s): return s.im
+    WIN = lambda n: np.asarray(Image.open(Path(__file__).parent / "angler" / f"{n}.png").convert("RGB"))
+    def window(n, H, x, y):                 # the cut-out back at its place in a 2560 x 1369 window, then that window made smaller
+        full = np.full((1369, 2560, 3), 90, np.uint8); a = WIN(n); full[y:y + a.shape[0], x:x + a.shape[1]] = a
+        return Image.fromarray(full).resize((round(2560 * H / 1369), H), Image.LANCZOS)
+    for H in (1080, 1008, 900, 768, 720):
+        for n, w in (("ask", ("ask", "Snook")), ("need", ("need", "Red Snapper")), ("wait", ("wait", ""))):
+            a = A.AutoAngler(1, False, print, screen=Pic(window(n, H, 990, 330))); got = a._hear(True)
+            check(f"{n} in a window {H} high", got is not None and (got.kind, got.fish) == w, got)
+        W = H * 16 // 9; im = window("bag", 1369, 820, 900).crop(((2560 - W) // 2, 1369 - H, (2560 - W) // 2 + W, 1369))      # the bag keeps its size
+        a = A.AutoAngler(1, False, print, screen=Pic(im)); b = a._bag(True)
+        L = a._page(b)[0] if b else []; f = [round(q.pos[0]) for q in (A.fish_in(L, b, "Snook") if b else []) if q.plain]
+        check(f"bag in a window {H} high", b is not None and abs(b.u - 1) < .02 and len(f) == 5, (b, f))
+    for H in (1080, 900, 768, 720):          # should the bag shrink after all: never a special one as plain
+        a = A.AutoAngler(1, False, print, screen=Pic(window("bag", H, 820, 900))); b = a._bag(True)
+        f = a._agreed(A.fish_in(a._look(*a._bag_box(), size=3.0), b, "Snook"), b, "Snook") if b else []
+        at = [(round((q.pos[0] - b.x) / b.u / 69.1 - 117 / 69.1) + 1, round((q.pos[1] - b.y) / b.u / 69.1 - 1) + 1) for q in f if q.plain]
+        check(f"shrunk bag {H}: only plain ones", b is not None and set(at) <= {(5, 3), (9, 3), (1, 4), (2, 4), (3, 4)} and (at or H < 1000), (b, at))
+    hid = [Line("View", 1642, 961, 40, 14), Line("52 Items \u2022 48 Stacks", 962, 970, 170, 14)]
+    b = A.find_bag(hid); check('bag found with "Sort By" covered', b is not None and abs(b.x - 889) < 4 and abs(b.u - 1) < .02, b)
 else:
     print("skip pictures:", screentext.available())
 
@@ -113,7 +148,7 @@ class Game:
 def play(game, count=0, special=False, sec=20, poke=None):
     logs = []
     a = A.AutoAngler(count, special, logs.append, screen=game, pace=0.002)
-    def look(x0=0., y0=0., x1=1., y1=1., words=None, big=False):
+    def look(x0=0., y0=0., x1=1., y1=1., words=None, big=False, size=0.):
         a._ready()
         return [l for l in game.lines() if x0 * 2560 <= l.center[0] <= x1 * 2560 and y0 * 1369 <= l.center[1] <= y1 * 1369]
     a._look = look
@@ -133,6 +168,13 @@ a, g, why = play(Game(["Shiny Snook", "Naughty Snook"], ["Snook"]))
 check("special fish are kept", "is a special one" in why and "Snook" in why and not g.given and g.held is None, (why, g.given, g.held))
 a, g, why = play(Game(["Shiny Snook"], ["Snook"]), count=1, special=True)
 check("special fish when allowed", g.given == ["Shiny Snook"], (why, g.given))
+class Turns(Game):
+    turns = 0
+    def wheel(s, n): s.turns += 1; super().wheel(n)
+a, g, why = play(Turns(["Shiny Snook", "Snook"], ["Snook"]), count=1, special=True)
+check("one row: no scrolling, the plain one goes first", g.given == ["Snook"] and g.turns == 0, (why, g.given, g.turns))
+a, g, why = play(Turns(["Shiny Snook"] * 60 + ["Snook"], ["Snook"]), count=1, special=True)
+check("long list: still scrolls to the plain one", g.given == ["Snook"] and g.turns > 0, (why, g.given, g.turns))
 a, g, why = play(Game(["Snook"], ["Snook"], wrong=True))
 check("wrong fish in hand: nothing given", not g.given and "nothing was handed in" in why, (why, g.given))
 many = ["Naughty Trout", "Brown Trout", "Shiny Trout"] * 40
@@ -154,6 +196,33 @@ class Mute(Game):
     def key(s, vk, hold=0): s.keys += 1
 a, g, why = play(Mute(["Snook"], ["Snook"]))
 check("no Angler near", "can't see the Angler" in why, why)
+class Dim(Game):                           # small window: "Did you get the ...?" can't be read, its answers can
+    zooms = 0
+    def wheel(s, n):
+        if not s.open: s.zooms += 1
+        else: super().wheel(n)
+    def lines(s): return [l for l in super().lines() if "Did you get" not in l.text]
+a, g, why = play(Dim(["Snook", "Trout"], ["Snook"]), count=1)
+check("question can't be read: bag opened, fish given, no zooming", g.given == ["Snook"] and g.zooms == 0, (why, g.given, g.zooms))
+class Blind(Dim):                          # after claiming the quest nothing at all can be read
+    def lines(s): return [l for l in super().lines() if s.talk != "ask" or l.center[1] > 740]
+a, g, why = play(Blind(["Snook"], ["Snook"]), count=1)
+check("nothing readable: bag opened, then a clear stop", g.held == "Snook" and not g.given and "can't read it" in why and g.zooms <= 2, (why, g.held, g.zooms))
+class Again(Game):                         # an older quest, not claimed in this run
+    def __init__(s, *a): super().__init__(*a); s.taken = True
+a, g, why = play(Again(["Snook"], ["Snook"]), count=1)
+check("older quest", g.given == ["Snook"], why)
+class Typo(Game):                          # the first sentence is misread
+    def lines(s): return [Line(l.text.replace("find a Snook", "find a Snaak"), l.x, l.y, l.w, l.h) for l in super().lines()]
+a, g, why = play(Typo(["Snook"], ["Snook"]), count=1)
+check("name misread at first: asked again", g.given == ["Snook"], why)
+class Fog(Game):                           # the bag opens but can't be read
+    gs = 0
+    def key(s, vk, hold=0): s.gs += vk == A.VK_G; super().key(vk, hold)
+    def grab(s): return np.full((1369, 2560, 3), 30 if s.open else 150, np.uint8)
+    def lines(s): return [] if s.open else super().lines()
+a, g, why = play(Fog(["Snook"], ["Snook"]))
+check("bag open but unreadable: closed once, clear stop", "can't read your bag" in why and g.gs == 2 and not g.open, (why, g.gs))
 state = {}
 def away(a, g):
     if g.keys >= 3 and "n" not in state:

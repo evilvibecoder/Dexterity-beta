@@ -82,6 +82,7 @@ class Label:
     tags: List[str] = field(default_factory=list)      # every reading of the line above the name
     weight: str = ""
     hidden: bool = False                      # there is a tag, but it can't be read
+    pic: Optional[np.ndarray] = None          # the corner with the weight, for when it can't be read
     held: bool = True                         # False = in the hotbar, but not in the hand
 
     @property
@@ -89,6 +90,8 @@ class Label:
         return " ".join(t for t in (max(self.tags, key=self.tags.count, default=""), self.name, self.weight) if t)
 
     def same(self, other: "Label") -> bool:
+        if not (self.weight and other.weight) and self.pic is not None and other.pic is not None:
+            return self.pic.shape == other.pic.shape and float(np.abs(self.pic - other.pic).mean()) < 6.0
         return bool(self.weight) and self.weight == other.weight and bool(self.tags) == bool(other.tags) \
             and (not self.tags or alike(self.tags[0], other.tags[0]) > 0.7)
 
@@ -212,11 +215,81 @@ PITCH = 1.016                                 # from one hotbar square to the ne
 MIDDLE = 0.535                                # the words are around this height of a square
 
 
-def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None) -> Label:
-    """A fish on its square (left, top, size) in the hotbar or the bag. img: BGR."""
+UNSEEN = "fish"                               # its name when the weight is on top of it from the start
+
+
+def _row_width(img: np.ndarray, square: Tuple[int, int, int], y: float) -> float:
+    """How wide the white words around height y are (they are centred, so the left end is enough:
+    the weight covers the right one). Parts of the square."""
+    x0, y0, t = square
+    p = img[y0 + int((y - 0.06) * t):y0 + int((y + 0.05) * t), x0 + 2:x0 + t // 2, :3].astype(np.int16)
+    top, low = p.max(axis=2), p.min(axis=2)
+    cols = np.flatnonzero(((low > 165) & (top - low < 45)).any(axis=0))        # not the green ring
+    return 1.0 - 2 * (cols[0] + 2) / t if len(cols) else 0.0
+
+
+def _corner(img: np.ndarray, square: Tuple[int, int, int]) -> np.ndarray:
+    """Where the weight is written."""
+    x, y, t = square
+    return img[y + int(0.80 * t):y + int(0.93 * t), x + int(0.62 * t):x + int(0.97 * t), :3].astype(np.int16)
+
+
+def _has_weight(img: np.ndarray, square: Tuple[int, int, int]) -> bool:
+    """A weight is grey; a rod with a long name has none."""
+    p = _corner(img, square)
+    top = p.max(axis=2)
+    return float(((np.abs(top - 178) < 14) & (top - p.min(axis=2) < 22)).mean()) > 0.06
+
+
+def _name_covered(img: np.ndarray, square: Tuple[int, int, int], readings, first: str) -> Label:
+    """Three tags push the fish's name down onto the weight ("Moonst2.1Kg"). The rows above it can
+    still be read; the last one has to be as wide as the rest of the name, so no tag hides there."""
+    seen = []
+    for lines in readings:
+        rows = sorted((l for l in lines if l.y + l.h / 2 < 0.76), key=lambda l: l.y)
+        mids = [l.y + l.h / 2 for l in rows]
+        if len(rows) < 2 or any(abs(l.x + l.w / 2 - 0.5) > 0.12 for l in rows):
+            continue
+        step = float(np.median(np.diff(mids)))
+        last = mids[-1] + step
+        if not 0.13 < step < 0.24 or max(np.diff(mids)) > 1.4 * step or abs((mids[0] + last) / 2 - MIDDLE) > 0.05:
+            continue                          # something in between or above can't be read
+        words = [w for l in rows for w in _coloured(img, *square, l)]
+        size = float(np.median([l.w / max(1, len(l.text)) for l in rows]))
+        width = _row_width(img, square, last)
+        texts = [plain(w) for w, _ in words]
+        if first:
+            name = first.split()
+            k = next((k for k in range(min(len(name) - 1, len(texts)), 0, -1)
+                      if alike(" ".join(texts[-k:]), " ".join(name[:k])) > 0.8), 0)
+            rest = len(" ".join(name[k:]))
+            if abs(width / size - rest) > max(1.6, 0.22 * rest):
+                continue
+            seen.append((first, " ".join(w for w, _ in words[:len(words) - k])))
+        elif width > 1.5 * size:
+            tags = [w for w, tag in words if tag or find(w, KNOWN)]
+            seen.append((UNSEEN, " ".join(tags)))
+    if len(seen) < 2 or not _has_weight(img, square):
+        return Label()
+    return Label(seen[0][0], [t for _, t in seen if t])
+
+
+def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None, first: Optional[str] = None) -> Label:
+    """A fish on its square (left, top, size) in the hotbar or the bag. img: BGR.
+    first: the fish's name if known, "" = it is a fish; then its name may be covered by the weight."""
+    read = read or screentext.read
+    readings = _read_square(img, *square, read)
+    out = _read_fish(img, square, readings, read)
+    if first is not None and (not out.name or first and alike(out.name[-len(first):], first) < 0.5):
+        out = _name_covered(img, square, readings, first)
+    out.pic = _corner(img, square).max(axis=2) if out.name else None
+    return out
+
+
+def _read_fish(img: np.ndarray, square: Tuple[int, int, int], readings, read) -> Label:
     kilo = lambda text: re.search(r"[\d.,]+ ?k\w{0,2}$", text, re.I)      # the border can cut the g
     names, weights, tags, low = [], [], [], []
-    for lines in _read_square(img, *square, read or screentext.read):
+    for lines in readings:
         weights += [re.match(r"[\d.,]+", m.group(0)).group(0) + "Kg" for m in (kilo(l.text) for l in lines) if m]
         lines = sorted((l for l in lines if not kilo(l.text)), key=lambda l: l.y)
         words = [w for l in lines for w in _coloured(img, *square, l)]
@@ -240,7 +313,7 @@ def read_square(img: np.ndarray, square: Tuple[int, int, int], read=None) -> Lab
         x, y, t = square
         p = img[max(0, y - 1):y + t + 1, max(0, x - 1):x + t + 1].astype(np.int16)
         p = np.clip((p.max(axis=2) - p.min(axis=2) - 14) * 7, 0, 255).astype(np.uint8)
-        got = [w for lines in _read_square(np.repeat(p[:, :, None], 3, axis=2), 1, 1, t, read or screentext.read)
+        got = [w for lines in _read_square(np.repeat(p[:, :, None], 3, axis=2), 1, 1, t, read)
                for l in lines for w in l.text.split()]
         seen = plain(" ".join(tags)).split()
         dark = [k for k in (find(w, KNOWN) for w in got if all(alike(w, o) < 0.6 for o in seen)) if k]
@@ -369,10 +442,10 @@ class AutoAppraiser:
         if self._slot is not False:           # keep to one place: they are written differently
             whole = np.asarray(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
             slot = held_slot(whole)
-            label = read_square(whole[:, :, :3], slot) if slot else Label()
+            label = read_square(whole[:, :, :3], slot, None, self._first or "") if slot else Label()
             if label.name and (not self._first or self._is_it(label)):
                 self._slot, self._at = True, slot
-                if self._twins is None:       # another fish with this name: never mix them up
+                if self._twins is None and label.name != UNSEEN:       # another fish with this name: never mix them up
                     self._twins = any(alike(read_square(whole[:, :, :3], s).name, label.name) > 0.7
                                       for s in other_slots(slot, rw))
                 return label
@@ -389,7 +462,7 @@ class AutoAppraiser:
     def _put_away(self, whole: np.ndarray, W: int) -> Optional[Label]:
         """The fish is no longer in the hand: look for it in the hotbar."""
         for slot in [self._at] + ([] if self._twins else other_slots(self._at, W)):
-            label = read_square(whole[:, :, :3], slot)
+            label = read_square(whole[:, :, :3], slot, None, self._first if slot == self._at else None)
             if self._is_it(label):
                 self._at, label.held = slot, False
                 return label
@@ -417,6 +490,8 @@ class AutoAppraiser:
             if label.name and self._first and not self._is_it(label):
                 label = Label()               # some other text: the fish itself never changes
             if not label.name:
+                if tries >= 3 and self.done:
+                    self.last_seen = "can't read your fish, looking again"
                 continue
             self.last_seen = label.text
             for tag in label.tags:
@@ -426,12 +501,13 @@ class AutoAppraiser:
                     return f"got {hit}!", label
             # some rods and events write it in front of the fish's name; a fish may be called
             # "Frozen ..." itself, so only a word that wasn't there at first counts
-            if self._first is None:
+            if self._first is None and label.name != UNSEEN:
                 if label.hidden:
                     continue                  # maybe that was the tag, not the name
                 self._first = label.name
-            hit = find(label.name, [w for w in self.wanted if not find(self._first, [w])])
-            if hit and len(label.name.split()) > len(self._first.split()):
+            first = self._first or label.name
+            hit = find(label.name, [w for w in self.wanted if not find(first, [w])])
+            if hit and len(label.name.split()) > len(first.split()):
                 return f"got {hit}!", label
             if label.hidden or any(maybe(t, self.wanted) for t in label.tags):
                 continue                      # not sure: look again

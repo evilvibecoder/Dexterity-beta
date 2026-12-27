@@ -385,16 +385,24 @@ class HotkeyPoller:
         self._lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
 
+    def set_keys(self, vk_codes: Tuple[int, ...]) -> None:
+        for vk in vk_codes:
+            user32.GetAsyncKeyState(vk)
+        with self._lock:
+            self._prev = {vk: True for vk in vk_codes}       # one that is still held doesn't count yet
+            self._hits = []
+
     def _run(self) -> None:
         import time as _t
         while True:
-            for vk, was_down in list(self._prev.items()):
+            prev = self._prev                     # set_keys puts a new one in its place
+            for vk, was_down in list(prev.items()):
                 st = user32.GetAsyncKeyState(vk)
                 is_down = bool(st & 0x8000)
                 if (is_down and not was_down) or (st & 0x0001 and not is_down and not was_down):
                     with self._lock:
                         self._hits.append(vk)
-                self._prev[vk] = is_down
+                prev[vk] = is_down
             _t.sleep(0.012)
 
     def poll(self) -> list[int]:

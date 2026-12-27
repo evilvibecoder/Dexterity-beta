@@ -2,6 +2,7 @@
 
 You stand next to an Angler. Loop: talk (E) -> read which fish is wanted -> look for it in the
 bag (G) -> hold it -> talk again and hand it in -> wait until the Angler has a new job.
+Small windows blur the words, so a sentence is matched loosely and read in several ways.
 
 Handing in a fish can't be undone, so:
 - only plain fish are used unless special ones are allowed (shiny, big, mutated...);
@@ -22,6 +23,7 @@ from typing import Callable, List, Optional, Tuple
 import numpy as np
 
 from . import screentext
+from .mutations import KNOWN, find
 from .screentext import Line, plain
 
 VK_E, VK_G, VK_ENTER, VK_BACK = 0x45, 0x47, 0x0D, 0x08
@@ -29,6 +31,7 @@ VK_E, VK_G, VK_ENTER, VK_BACK = 0x45, 0x47, 0x0D, 0x08
 COLS, ROWS = 9, 4
 # bag layout in "bag units": 1 unit = 1 px in a 2560 x 1369 client; origin = middle of "Sort By"
 SPAN = 773.0                              # "Sort By" -> "View"
+ITEMS = 74.0                              # "Sort By" -> where "52 Items" starts
 SEARCH = (642, 8)                         # right end of the search box: the caret goes to the end
 CELL0, PITCH = (117, 69), 69.1            # middle of the first fish, distance between fish
 WEIGHT = 27.4                             # "4.6Kg" is this far below the middle of its fish
@@ -79,30 +82,47 @@ class Say:
     place: str = ""
 
 
-def parse(text: str) -> Optional[Say]:
-    """What the Angler says right now (the words come in one by one: None until it makes sense)."""
+def _name(text: str) -> str:
+    """"Snoo k" -> "Snook": the reader sometimes splits off the last letter."""
+    return re.sub(r"(?<=[a-z]) ([a-z])(?= |$)", r"\1", text.strip(" .-'"))
+
+
+NAME = r"([\w' .\-]+?)"
+YES = r"here ?[i'l]?t\b|\bye[aeo]h\b"
+
+
+def parse(text: str, known: str = "") -> Optional[Say]:
+    """What the Angler says right now (the words come in one by one: None until it makes sense).
+    Small text is misread ("Oid yau get"), so only the shape of a sentence has to fit.
+    known: the fish of the open quest; then the answer "Yeah, here it is!" is enough."""
     t = re.sub(r"\s+", " ", text.replace("\u2019", "'"))
-    m = re.search(r"d[il1]d you get the ([\w' .\-]+?) ?\?", t, re.I)
-    if m:
-        return Say("ask", m.group(1).strip())
+    # the end is a "?" (also read as "SnookO") or the answers below it
+    m = re.search(r"\b[DdOo0][il1][dl] ?y\wu [gq]e[tl] [tl]h[ea] " + NAME + r"(?: ?\?|(?<=[a-z])[O07](?= |$)"
+                  r"| ?(?:[\[\"(\u2014]|\b[12]\.|(?i:" + YES + r"|\bnot yet)))", t)
+    if m and len(plain(m.group(1))) >= 3:
+        return Say("ask", _name(m.group(1)))
     if re.search(r"fish went ext", t, re.I):
         return Say("bye")
-    m = re.search(r"hold out the ([\w' .\-]+?) so ", t, re.I)
+    m = re.search(r"h[oa]ld [oa]ut [tl]h[ea] " + NAME + " s[oa] ", t, re.I)
     if m:
-        return Say("hold", m.group(1).strip())
-    m = re.search(r"need you to (?:find|get|catch)(?: me)? (?:an? )?([\w' .\-]+?) (?:in|at|from|around|near) ([\w' \-]*)", t, re.I)
+        return Say("hold", _name(m.group(1)))
+    m = re.search(r"need y\wu [til1][o0a] (?:find|get|catch)(?: me)? (?:an? )?" + NAME
+                  + r" (?:in|at|from|around|near) ([\w' \-]*)", t, re.I)
     if m:
         place = re.match(r"(?:the )?([A-Z][\w'\-]+(?: (?:of|the|[A-Z][\w'\-]+))*)", m.group(2))
-        return Say("need", m.group(1).strip(), place=place.group(1) if place else "")
-    if re.search(r"any new jo\w{1,2}s?\b", t, re.I):
-        m = re.search(r"\b(\d{1,3})\b[^0-9]*se", t[t.lower().find("any new"):], re.I)
+        return Say("need", _name(m.group(1)), place=place.group(1) if place else "")
+    m = re.search(r"any n\w{1,4} j\w{1,3}s?\b|have any .{0,12}yet\b|\bback,? in .{0,8}sec", t, re.I)
+    if m:
+        m = re.search(r"\b(\d{1,3})\b[^0-9]*se", t[m.start():], re.I)
         return Say("wait", seconds=int(m.group(1)) if m else 0)
-    if re.search(r"may have a job|the job\?", t, re.I):
+    if re.search(r"may have a j\wb|the ?j\wb\W*\?", t, re.I):
         return Say("offer")
-    if re.search(r"was completed|come ?back later for another", t, re.I):
+    if re.search(r"was c\w{1,3}pleted|\bba\w{1,2} ?later for an", t, re.I):
         return Say("thanks")
-    if re.search(r"when you'?re done", t, re.I):
+    if re.search(r"en you.{0,3}re d[oa]ne", t, re.I):
         return Say("bye")
+    if known and re.search(YES, t, re.I):
+        return Say("ask", known)
     return None
 
 
@@ -121,13 +141,19 @@ class Bag:
 
 def find_bag(lines: List[Line]) -> Optional[Bag]:
     """The open bag, from its two headings; None when it is closed."""
-    left = [l for l in lines if alike(l.text, "Sort By") > 0.8]
-    right = [l for l in lines if alike(l.text, "View") > 0.8]
-    for a in left:
+    right = [l for l in lines if alike(l.text, "View") > 0.7 and len(plain(l.text)) <= 6]
+    for a in lines:
+        if alike(a.text, "Sort By") > 0.8:
+            x, span = a.center[0], SPAN
+        elif re.search(r"\d ?[il1]tems\b", a.text, re.I):         # "Sort By" is hidden by another window
+            x, span = a.x, SPAN - ITEMS
+        else:
+            continue
         for b in right:
-            dx, dy = b.center[0] - a.center[0], abs(b.center[1] - a.center[1])
+            dx, dy = b.center[0] - x, abs(b.center[1] - a.center[1])
             if dx > 150 and dy < 0.03 * dx:
-                return Bag(a.center[0], (a.center[1] + b.center[1]) / 2, dx / SPAN)
+                u = dx / span
+                return Bag(b.center[0] - SPAN * u, b.center[1] if span < SPAN else (a.center[1] + b.center[1]) / 2, u)
     return None
 
 
@@ -263,6 +289,7 @@ class AutoAngler:
         self.fish = self.place = ""
         self.missing = False                    # stopped because the fish isn't in the bag
         self.message = "Starting"
+        self._zoomed = 0
         self._stop = threading.Event()
         self._th: Optional[threading.Thread] = None
 
@@ -274,6 +301,7 @@ class AutoAngler:
     def start(self) -> None:
         if not self.running:
             self._stop.clear()
+            self._zoomed = 0
             self._th = threading.Thread(target=self._run, daemon=True)
             self._th.start()
 
@@ -323,18 +351,33 @@ class AutoAngler:
         self._ready()
         self.screen.click(*pos)
 
-    def _look(self, x0=0.0, y0=0.0, x1=1.0, y1=1.0, words=None, big=False) -> List[Line]:
-        """Read a part of the game window; places are in window pixels."""
+    def _look(self, x0=0.0, y0=0.0, x1=1.0, y1=1.0, words=None, big=False, size=0.0) -> List[Line]:
+        """Read a part of the game window; places are in window pixels. size: enlarge smoothly."""
         self._ready()
         img = self.screen.grab()
         h, w = img.shape[:2]
         ax, ay = int(x0 * w), int(y0 * h)
         part = img[ay:int(y1 * h), ax:int(x1 * w)]
-        lines = self.read(words(part) if words else part, 1 if big and h >= 1000 or h >= 1800 else 2)
-        return [Line(l.text, l.x + ax, l.y + ay, l.w, l.h) for l in lines]
+        if size:
+            from PIL import Image
+            part = np.ascontiguousarray(part[:, :, :3])
+            part = np.asarray(Image.fromarray(part).resize((int(part.shape[1] * size), int(part.shape[0] * size)), Image.BICUBIC))
+        scale = 1 if size or big and h >= 1000 or h >= 1800 else 2
+        k = size or 1
+        return [Line(l.text, int(round(l.x / k)) + ax, int(round(l.y / k)) + ay, int(round(l.w / k)), int(round(l.h / k)))
+                for l in self.read(words(part) if words else part, scale)]
 
-    def _dialog(self) -> List[Line]:
-        return self._look(0.385, 0.12, 0.66, 0.62, words=clear)
+    def _middle(self, x0: float, y0: float, x1: float, y1: float, px: int, up: int = 0):
+        """A part of the window, but at least px to both sides of the middle (and `up` px high from
+        the bottom): the game keeps its panels the same size in small windows."""
+        w, h = self.screen.rect()[2:]
+        return (max(0.0, min(x0, 0.5 - px / w)), max(0.0, min(y0, 1 - up / h)) if up else y0,
+                min(1.0, max(x1, 0.5 + px / w)), y1)
+
+    def _dialog(self, way: int = 0) -> List[Line]:
+        """way: 0 = the usual, 1... = other ways to read small or blurred words."""
+        words, size = ((clear, 0), (clear, 3.0), (None, 3.0), (clear, 4.0))[way % 4]
+        return self._look(*self._middle(0.385, 0.12, 0.66, 0.62, 330), words=words, size=size)
 
     # ---- talking
     def _talk(self) -> Say:
@@ -345,63 +388,107 @@ class AutoAngler:
             if say is not None:
                 return say
             self._zoom_in()
-        raise Halt("can't see the Angler talking. Stand right next to them, so that E Talk shows")
+        raise Halt("can't see the Angler talking, or can't read it. Stand right next to them so that E Talk shows, "
+                   "zoom the camera in a bit or make the Roblox window bigger")
+
+    def _hear(self, others: bool) -> Optional[Say]:
+        for way in range(4 if others else 1):
+            say = parse(rows_of(self._dialog(way)), self.fish)
+            if say is not None:
+                return say
+        return None
 
     def _listen(self, sec: float, kinds: Tuple[str, ...] = ()) -> Optional[Say]:
         last = None
-        for _ in range(int(sec / 0.35)):
+        for i in range(int(sec / 0.35)):
             self._sleep(0.35)
-            say = parse(rows_of(self._dialog()))
-            if say is None and "thanks" in kinds:            # the "Angler Quest was completed!" banner
-                say = parse(rows_of(self._look(0.36, 0.70, 0.64, 0.86)))
+            say = self._hear(i % 3 == 2)                     # now and then: read it in other ways too
+            if (say is None or say.kind not in kinds) and "thanks" in kinds:      # the "Angler Quest was completed!" banner
+                say = parse(rows_of(self._look(*self._middle(0.36, 0.70, 0.64, 0.86, 260)))) or say
             if say is not None and (not kinds or say.kind in kinds):
                 if say == last:                     # twice the same: the sentence is finished
-                    return say
+                    return self._sure(say)
                 last = say
-        return last
+        return self._sure(last)
 
-    def _choose(self, *answers: str) -> bool:
+    def _sure(self, say: Optional[Say]) -> Optional[Say]:
+        """The fish's name is typed into the search: take the spelling that most readings agree on."""
+        if say is not None and say.kind in ("ask", "need"):
+            names = [say.fish]
+            for way in range(1, 4):
+                other = parse(rows_of(self._dialog(way)))
+                if other is not None and other.kind == say.kind and alike(other.fish, say.fish) > 0.6:
+                    names.append(other.fish)
+            say.fish = max(names, key=lambda n: (names.count(n), n == say.fish))
+        return say
+
+    KEYS_OF = {"Yeah, here it is!": YES, "Not yet.": r"\bn\wt ?ye|\byet\W*\w?$", "What's the job?": r"the ?j\wb\b",
+               "Nevermind.": r"never ?m|\bmind\b"}
+
+    def _choose(self, answer: str) -> bool:
         """Click one of the numbered answers."""
-        for _ in range(10):
-            for ln in self._dialog():
-                got = plain(ln.text)
-                if any(plain(a) in got or alike(got, a) > 0.75 for a in answers):
-                    self._click(ln.center)
-                    return True
+        tiny = self.screen.rect()[3] < 1000
+        for i in range(10):
+            hits = [ln for way in (range(4) if tiny else (i,)) for ln in self._dialog(way)
+                    if plain(answer) in plain(ln.text) or alike(ln.text, answer) > 0.75
+                    or re.search(self.KEYS_OF[answer], ln.text.strip(), re.I)]
+            if hits:                                # a box that is too tall reaches into the next answer
+                self._click(min(hits, key=lambda l: l.h).center)
+                return True
             self._sleep(0.3)
-        self._zoom_in()
         return False
+
+    ZOOMS = 2                                       # in a whole run: further in, the camera ends up in the head
 
     def _zoom_in(self) -> None:
         """The words are small when the camera is far out."""
+        if self._zoomed >= self.ZOOMS:
+            return
+        self._zoomed += 1
         self._ready()
         h, w = self.screen.grab().shape[:2]
         self.screen.hover(w // 2, int(0.36 * h))
-        for _ in range(2):
-            self.screen.wheel(1)
-            self._sleep(0.1)
-        self._sleep(0.4)
+        self.screen.wheel(1)
+        self._sleep(0.5)
 
     # ---- the bag
-    def _bag(self) -> Optional[Bag]:
-        return find_bag(self._look(0.25, 0.55, 0.78, 1.0))
+    def _bag_box(self):
+        return self._middle(0.25, 0.55, 0.78, 1.0, 500, 480)
 
-    def _open_bag(self) -> Bag:
-        for _ in range(3):
-            bag = self._bag()
+    def _bag(self, others: bool = False) -> Optional[Bag]:
+        for size in (0, 3.0, 4.0) if others else (0,):
+            bag = find_bag(self._look(*self._bag_box(), size=size))
             if bag is not None:
                 return bag
+        return None
+
+    def _panel(self) -> float:
+        """How bright the place of the list is: the open bag makes it dark."""
+        self._ready()
+        img = self.screen.grab()
+        h, w = img.shape[:2]
+        return float(img[max(0, h - 330):max(1, h - 130), w // 2 - min(300, w // 4):w // 2 + min(300, w // 4)].mean())
+
+    def _open_bag(self) -> Bag:
+        bag = self._bag(True)
+        for _ in range(3):
+            if bag is not None:
+                return bag
+            before = self._panel()
             self._key(VK_G)
-            for _ in range(5):
+            for i in range(5):
                 self._sleep(0.35)
-                bag = self._bag()
+                bag = self._bag(i == 4)
                 if bag is not None:
                     return bag
+            if self._panel() < 0.75 * before:       # it is open, but can't be read: don't press G on and on
+                self._key(VK_G)
+                raise Halt("can't read your bag. Move other windows off it or make the Roblox window bigger")
         raise Halt("the bag didn't open (G)")
 
     def _close_bag(self) -> None:
         for _ in range(3):
-            if self._bag() is None:
+            if self._bag(True) is None:
                 return
             self._key(VK_G)
             self._sleep(0.7)
@@ -423,10 +510,11 @@ class AutoAngler:
             self._sleep(0.9)
             x0, y0 = bag.at(395, -12)
             x1, y1 = bag.at(700, 28)
-            got = rows_of([l for l in self._look(0.25, 0.55, 0.78, 1.0)
-                           if x0 < l.center[0] < x1 and y0 < l.center[1] < y1])
-            if alike(got, name) >= 0.75:
-                return
+            for size in (0, 3.0, 4.0):
+                got = rows_of([l for l in self._look(*self._bag_box(), size=size)
+                               if x0 < l.center[0] < x1 and y0 < l.center[1] < y1])
+                if alike(got, name) >= 0.75:
+                    return
         raise Halt("couldn't type into the bag's search")
 
     def _pick(self, name: str) -> bool:
@@ -435,8 +523,9 @@ class AutoAngler:
         self._search(bag, name)
         special, before, unread = "", None, False
         for _ in range(12):                         # the list stays where it was scrolled to: go to the top
-            now = self._page(bag)[1]
-            if now == before:
+            lines, now = self._page(bag)
+            short = 0 < len(now) <= 8 and stacks(lines, bag) == len(now)      # one row: nothing to scroll
+            if short or now == before:
                 break
             before = now
             self._wheel(bag, 10)
@@ -445,18 +534,20 @@ class AutoAngler:
             lines, now = self._page(bag)
             total = stacks(lines, bag)
             found = fish_in(lines, bag, name)
-            for words, big in ((clear, True), (clear, False), (None, True)):
+            for words, big, size in ((clear, True, 0), (clear, False, 0), (None, True, 0), (None, False, 3.0), (None, False, 4.0)):
                 if found or total == 0:
                     break                           # else: maybe misread, look in other ways
-                more = self._look(0.25, 0.55, 0.78, 1.0, words=words, big=big)
+                more = self._look(*self._bag_box(), words=words, big=big, size=size)
                 found = fish_in(more, bag, name)
+            if bag.u < 0.85 and any(f.plain for f in found):      # tiny: a hidden tag moves the name by 4 px only
+                found = self._agreed(found, bag, name)
             if found and not special:
                 special = found[-1].text.title()
             unread = unread or (total != 0 and not found)
             good = [f for f in found if f.plain]
             if good:
                 return self._take(good[-1], name)   # sorted by weight: the lightest one here
-            if now == before:                       # end of the list
+            if short or now == before:              # end of the list
                 break
             before = now
             self._wheel(bag, -1)
@@ -466,10 +557,16 @@ class AutoAngler:
         self._unread = unread and not special
         return False
 
+    def _agreed(self, found: List[Fish], bag: Bag, name: str) -> List[Fish]:
+        """In a tiny bag a fish only counts as plain when two enlarged pictures say so too."""
+        more = [fish_in(self._look(*self._bag_box(), size=size), bag, name) for size in (3.0, 4.0)]
+        near = lambda f, g: max(abs(f.pos[0] - g.pos[0]), abs(f.pos[1] - g.pos[1])) < 0.4 * PITCH * bag.u
+        return [Fish(f.pos, f.text, f.plain and all(any(near(f, g) and g.plain for g in m) for m in more)) for f in found]
+
     def _page(self, bag: Bag):
         """What the list shows once it stands still, and a short form of it for comparing."""
         for _ in range(4):
-            lines = self._look(0.25, 0.55, 0.78, 1.0)
+            lines = self._look(*self._bag_box(), size=0 if bag.u >= 0.85 else 3.0)
             if rows_shift(lines, bag) is not None:
                 break
             self._sleep(0.25)                       # still moving (or empty)
@@ -502,20 +599,31 @@ class AutoAngler:
 
     def _holding(self, name: str) -> str:
         """"plain", "special" or "": the name of the held fish floats over the character, a
-        special fish has its tag on a line of its own between the player's name and the fish's."""
+        special fish has its tag on a line of its own between the player's name and the fish's.
+        One reading can miss that line, so "plain" needs a few more that don't see it either."""
+        box = self._middle(0.36, 0.40, 0.64, 0.66, 330)
         for words, big in ((clear, True), (None, True), (colour, True), (None, False), (clear, False)) * 2:
-            lines = self._look(0.36, 0.40, 0.64, 0.66, words=words, big=big)
-            for ln in lines:
-                got = plain(ln.text)
-                if "?" in ln.text:
-                    continue
-                if alike(got, name) >= 0.8:
-                    above = {round(l.center[1] / max(8, ln.h)) for l in lines if len(plain(l.text)) >= 3
-                             and 0.5 * ln.h < ln.center[1] - l.center[1] < 3.2 * ln.h}
-                    return "special" if len(above) >= 2 else "plain"
-                if got.endswith(" " + plain(name)):
-                    return "special"
+            got = self._held(self._look(*box, words=words, big=big), name)
+            if got == "plain" and any(self._held(self._look(*box, words=w, size=k), name) == "special"
+                                      for w, k in ((clear, 3.0), (None, 3.0), (clear, 4.0))):
+                return "special"
+            if got:
+                return got
             self._sleep(0.1)
+        return ""
+
+    @staticmethod
+    def _held(lines: List[Line], name: str) -> str:
+        for ln in lines:
+            got = plain(ln.text)
+            if "?" in ln.text:
+                continue
+            if alike(got, name) >= 0.8:
+                over = [l for l in lines if len(plain(l.text)) >= 3 and 0.5 * ln.h < ln.center[1] - l.center[1] < 3.2 * ln.h]
+                tag = any(find(l.text, KNOWN) for l in over if "@" not in l.text and "(" not in l.text)
+                return "special" if tag or len({round(l.center[1] / max(8, ln.h)) for l in over}) >= 2 else "plain"
+            if got.endswith(" " + plain(name)):
+                return "special"
         return ""
 
     # ---- the loop
@@ -568,8 +676,11 @@ class AutoAngler:
             if say.kind == "need":
                 self.fish, self.place = say.fish, say.place
                 self.log(f"Auto angler: new quest, {say.fish}" + (f" from {say.place}" if say.place else ""))
-                self._sleep(1.5)                    # let the talk end
-            return                                  # the next talk asks for the fish
+                self._sleep(3.0)                    # let the talk end
+                if self._hand_in(say.fish, first=True):
+                    return
+                self._ask_again(say.fish)
+            return                                  # not understood: the next talk asks for the fish
         if say.kind == "hold":
             self._choose("Nevermind.")
         if say.kind != "ask":
@@ -582,29 +693,53 @@ class AutoAngler:
         self._sleep(2.2)
         self._hand_in(say.fish)
 
-    def _hand_in(self, name: str) -> None:
+    def _ask_again(self, name: str) -> None:
+        """The fish of a new quest isn't in the bag. Was its name read right? Asking is free."""
+        self.message = "Talking to the Angler"
+        try:
+            say = self._talk()
+        except Halt:
+            raise self._none(name)
+        if say.kind != "ask":
+            raise self._none(name)
+        self._choose("Not yet.")
+        self._sleep(2.2)
+        if alike(say.fish, name) > 0.95:
+            raise self._none(name)
+        self.fish = say.fish
+        self._hand_in(say.fish)
+
+    def _none(self, name: str) -> Halt:
+        self.missing = True
+        if self._unread:
+            return Halt(f"couldn't read the {name} in your bag. Press Start to try again")
+        where = f" from {self.place}" if self.place else ""
+        return Halt(f"your {name} is a special one ({self._only_special}), so it was kept. "
+                    "Turn on \"Also hand in special fish\" to use it" if self._only_special
+                    else f"you have no {name}. Catch one{where}, then press Start again: the quest stays open")
+
+    def _hand_in(self, name: str, first: bool = False) -> bool:
+        """False: a new quest's fish wasn't found (first=True only)."""
         self.message = f"Looking for {name} in your bag"
         self._only_special, self._unread = "", False
         found = self._pick(name)
         self._close_bag()
         if not found:
-            self.missing = True
-            if self._unread:
-                raise Halt(f"couldn't read the {name} in your bag. Press Start to try again")
-            where = f" from {self.place}" if self.place else ""
-            raise Halt(f"your {name} is a special one ({self._only_special}), so it was kept. "
-                       "Turn on \"Also hand in special fish\" to use it" if self._only_special
-                       else f"you have no {name}. Catch one{where}, then press Start again: the quest stays open")
+            if first and not self._only_special and not self._unread:
+                return False
+            raise self._none(name)
         self.message = f"Handing in {name}"
         say = self._talk()
         if say.kind != "ask" or alike(say.fish, name) < 0.8:
-            return
+            return True
         if not self._choose("Yeah, here it is!"):
-            return
+            return True
         say = self._listen(9.0, ("thanks", "hold"))
         if say is not None and say.kind == "thanks":
             self.done += 1
+            self.fish = ""                          # the next question is about another fish
             self.log(f"Auto angler: handed in {name} (quest {self.done})")
         elif say is not None:
             self._choose("Nevermind.")
         self._sleep(2.0)
+        return True

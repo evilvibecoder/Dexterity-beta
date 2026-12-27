@@ -81,7 +81,8 @@ fm.get_cursor_pos = lambda: (640, 360)
 
 class FakeKeys:
     q = []
-    def __init__(s, codes): pass
+    def __init__(s, codes): FakeKeys.codes = tuple(codes)
+    def set_keys(s, codes): FakeKeys.codes = tuple(codes); FakeKeys.q = []
     def poll(s): h, FakeKeys.q = FakeKeys.q, []; return h
 fm.HotkeyPoller = FakeKeys
 DLG = []; PICK = [""]
@@ -204,7 +205,7 @@ def themes_pages():
     n0 = len(ERRS); low = []
     for name in fm.THEMES:
         app.ui["theme"] = name; app.rebuild()
-        for p in ("Home", "Angler", "Setup", "Tuning", "Log", "Credits"):
+        for p in ("Home", "Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits"):
             app.show(p); app._tick_ui(); app.root.update_idletasks()
             if app.page != p: check(f"show {p}", False)
         C = fm.C
@@ -321,7 +322,7 @@ def pages_stay_laid_out():
 def pages_on_demand():
     """Pages are built when first needed; everything must work before and after that."""
     app = mk(); stub(app); n0 = len(ERRS)
-    check("only Home is built at start", set(app.pages.todo) == {"Angler", "Setup", "Tuning", "Log", "Credits"}, app.pages.todo)
+    check("only Home is built at start", set(app.pages.todo) == {"Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits"}, app.pages.todo)
     app.log("Catch #1"); app._tick_ui(); app.set_style("Aggressive (fast fish)"); app.set_rod("Kraken Rod"); app.run_setup_check()
     T = app.pages["Tuning"]; check("Tuning shows what was set earlier", abs(app.sliders["kp"][0].get() - app.cfg.kp) < .06 and abs(app.sliders["wait_timeout_sec"][0].get() - app.cfg.wait_timeout_sec) < 1)
     app.show("Log"); check("earlier log lines are there", "Catch #1" in app.logbox.get("1.0", "end"))
@@ -764,6 +765,44 @@ def reel_and_cast_switches_and_solid_window():
     check("no callback errors on restore", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 @test
+def keybinds():
+    from types import SimpleNamespace as NS
+    app = mk(raw_ui=json.dumps({"theme": "Nord", "appraise": {"count": 3, "delay": .8, "appraise": [.5, .5], "confirm": [.1, .1], "watch": [.2, .2]}}).encode()); b = stub(app); n0 = len(ERRS)
+    check("usual keys", app.ui["keys"] == {"run": 0x75, "stop": 0x76, "appraise": 0x77, "angler": 0}, app.ui["keys"]); check("poller has them", FakeKeys.codes == (0x75, 0x76, 0x77), FakeKeys.codes)
+    check("old confirm / watch dropped", set(app.ui["appraise"]) == {"count", "delay", "appraise"}, app.ui["appraise"])
+    made = []
+    class Fake:
+        running = False; done = 0; count = 3; last_seen = ""
+        def __init__(s, *a, **k): made.append(s); s.a = a
+        def start(s): s.running = True
+        def stop(s): s.running = False
+    real, fm.AutoAppraiser = fm.AutoAppraiser, Fake
+    try:
+        press = lambda vk, t=.4: (FakeKeys.q.append(vk), pump(app, t))
+        press(fm.VK_F8); check("F8 starts the appraiser", made and made[-1].running and not b.run); check("no confirm or watch spot", made[-1].a[1:3] == (None, None), made[-1].a)
+        press(fm.VK_F6); check("F6 leaves the appraiser alone", made[-1].running and not app.starting and not b.run)
+        press(fm.VK_F8); check("F8 stops it", not made[-1].running and len(made) == 1)
+        press(fm.VK_F8); press(fm.VK_F7); check("F7 stops it too", len(made) == 2 and not made[-1].running)
+        t = " ".join(texts(app.appr_win)); check("window: no confirm, no watch spot, names the key", "confirm" not in t and "Watch" not in t and "F8" in t, t[:300])
+        app.show("Keybinds"); pump(app, .5); ev = lambda vk: app._key_pressed(NS(keycode=vk))
+        app.ask_key("run"); press(fm.VK_F6, .2); check("no start while a key is picked", not app.starting)
+        ev(0x45); check("letters refused", app.ui["keys"]["run"] == 0x75 and "can't be used" in app.key_lbl.cget("text"))
+        ev(0x79); check("F10 refused", app.ui["keys"]["run"] == 0x75)
+        ev(0x77); check("a used key is refused", app.ui["keys"]["run"] == 0x75 and "already used" in app.key_lbl.cget("text"))
+        ev(0x1B); check("Esc cancels", app._key_wait is None and app.ui["keys"]["run"] == 0x75)
+        app.ask_key("run"); ev(0x72); pump(app, 1); check("changed and saved", app.ui["keys"]["run"] == 0x72 and disk()[1]["keys"]["run"] == 0x72 and 0x72 in FakeKeys.codes and 0x75 not in FakeKeys.codes, FakeKeys.codes)
+        app.show("Home"); pump(app, .4); check("shown on the button", "(F3)" in app.main_btn.cget("text"), app.main_btn.cget("text"))
+        press(fm.VK_F6); check("the old key does nothing", not app.starting); press(0x72); check("the new one starts", bool(app.starting)); press(fm.VK_F7); check("F7 cancels", not app.starting)
+        app.set_key("appraise", 0); pump(app, 1); n = len(made); press(fm.VK_F8); check("cleared key does nothing", len(made) == n)
+        app.show("Keybinds"); pump(app, .3); app.ask_key("stop"); app.show("Home"); pump(app, .3); check("leaving the page ends the picking", app._key_wait is None)
+        check("no callback errors", len(ERRS) == n0, ERRS[n0:])
+    finally: fm.AutoAppraiser = real
+    kill(app)
+    for raw in ({"run": 0x75, "stop": 0x75}, {"stop": 0}, {"run": "F6"}, {"run": 0x41}, 5):
+        k = fm.clean_ui({"theme": "Nord", "keys": raw})["keys"] if raw != 5 else fm.clean_ui({"keys": 5})["keys"]
+        check(f"bad keys {raw} fixed", k["stop"] == 0x76 and k["run"] == 0x75, k)
+
+@test
 def appraise():
     app = mk(); b = stub(app); n0 = len(ERRS); B = fm.ctk.CTkButton; clicks = []
     appr_mod.move_and_click = lambda x, y: clicks.append((x, y)); appr_mod.ensure_roblox_cast_ready = lambda r: True; appr_mod.is_roblox_foreground = lambda *a: True
@@ -772,7 +811,7 @@ def appraise():
     st.invoke(); check("needs a point", app.appraiser is None and any("Set the Appraise" in t for t in texts(w)))
     sets = [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Set"]; sets[0].invoke(); pump(app, 3.6, lambda: "appraise" in app.ui["appraise"] and "appraise" in disk()[1].get("appraise", {}))
     check("point saved", app.ui["appraise"].get("appraise") == [.5, .5], app.ui["appraise"])
-    fm.get_cursor_pos = lambda: (9999, 9999); sets[1].invoke(); pump(app, 3.6, lambda: "not on Roblox" in texts(w)); check("off-window point refused", "confirm" not in app.ui["appraise"]); fm.get_cursor_pos = lambda: (640, 360)
+    fm.get_cursor_pos = lambda: (9999, 9999); sets[0].invoke(); pump(app, 3.6, lambda: "not on Roblox" in texts(w)); check("off-window point refused", len(sets) == 1 and app.ui["appraise"]["appraise"] == [.5, .5]); fm.get_cursor_pos = lambda: (640, 360)
     ents = [x for x in walk(w) if isinstance(x, fm.ctk.CTkEntry)]
     for c, d in (("x", "1"), ("", ""), ("3", "zz"), ("5", "nan"), ("5", "inf")):
         settext(ents[0], c); settext(ents[1], d); st.invoke(); ok = app.appraiser is None; pump(app, .1); check(f"count {c!r} delay {d!r} refused", ok)

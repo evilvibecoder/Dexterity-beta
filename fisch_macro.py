@@ -72,7 +72,17 @@ UI_FILE = BASE_DIR / "fischmacro_ui.json"
 DEBUG_DIR = BASE_DIR / "fisch_debug" / "v6"
 ASSET_DIRS = [Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "assets", BASE_DIR / "assets",
               Path(os.path.dirname(os.path.abspath(__file__))) / "assets"]
-VK_F6, VK_F7 = 0x75, 0x76
+VK_F6, VK_F7, VK_F8 = 0x75, 0x76, 0x77
+# keys that can be picked: none that Fisch, Roblox (F9, F11) or the macro itself (F10) use
+KEY_NAMES = {**{0x6F + n: f"F{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 12)},
+             0x2D: "Insert", 0x2E: "Delete", 0x24: "Home", 0x23: "End", 0x21: "Page Up", 0x22: "Page Down",
+             0x13: "Pause", **{0x60 + n: f"Num {n}" for n in range(10)},
+             0x6A: "Num *", 0x6B: "Num +", 0x6D: "Num -", 0x6E: "Num .", 0x6F: "Num /"}
+# what each key does: (setting, label, note, usual key; 0 = none)
+KEYBINDS = (("run", "Start / stop fishing", None, VK_F6),
+            ("stop", "Stop everything", "always stops fishing, Auto Appraise and Auto Angler", VK_F7),
+            ("appraise", "Start / stop Auto Appraise", "set it up once in its window first", VK_F8),
+            ("angler", "Start / stop Auto Angler", "not set = only with its button", 0))
 
 # ---- choices ---------------------------------------------------------------------------------
 AUTO = "auto"
@@ -342,18 +352,26 @@ def clean_ui(d):
     """Drop interface settings of the wrong type (they would stop the app from opening)."""
     kinds = {"theme": str, "speed": str, "style": str, "topmost": bool, "debug": bool, "webhook_url": str,
              "webhook_every": int, "webhook_shot": bool, "webhook_crash": bool, "geometry": str,
-             "equip_names": dict, "preset_equip": bool, "custom_art": dict, "custom_bg": dict, "appraise": dict}
+             "equip_names": dict, "preset_equip": bool, "custom_art": dict, "custom_bg": dict, "appraise": dict, "keys": dict}
     for k, t in kinds.items():
         if k in d and type(d[k]) is not t:
             del d[k]
     for k in ("equip_names", "custom_art", "custom_bg"):
         if k in d:
             d[k] = {a: b for a, b in d[k].items() if isinstance(b, str)}
-    for k in ("appraise", "confirm", "watch"):
-        p = d.get("appraise", {}).get(k)
+    if "appraise" in d:
+        p = d["appraise"].get("appraise")
         if p is not None and not (isinstance(p, list) and len(p) == 2
                                   and all(isinstance(q, (int, float)) for q in p)):
-            del d["appraise"][k]
+            del d["appraise"]["appraise"]
+        for k in ("confirm", "watch"):            # from older versions
+            d["appraise"].pop(k, None)
+    keys = {}
+    for name, _, _, usual in KEYBINDS:
+        vk = d.get("keys", {}).get(name, usual)
+        keys[name] = vk if type(vk) is int and (vk in KEY_NAMES or vk == 0 and name != "stop") else usual
+    used = [vk for vk in keys.values() if vk]
+    d["keys"] = keys if len(set(used)) == len(used) else {name: usual for name, _, _, usual in KEYBINDS}
     if not re.fullmatch(r"\d+x\d+([+-]-?\d+){2}", d.get("geometry", "")):
         d.pop("geometry", None)
     for k, ok, dflt in (("theme", THEMES, DEFAULT_THEME), ("speed", SPEEDS, "Medium"),
@@ -438,6 +456,11 @@ def nav_icon(name, color, size=18):
         elif name == "Setup":
             ring(96, 96, 78)
             line((60, 98), (86, 124), (134, 72))
+        elif name == "Keybinds":                  # a keyboard
+            d.rounded_rectangle((12, 42, 180, 150), 22, outline=ink, width=w)
+            for x in (54, 96, 138):
+                d.ellipse((x - 11, 70, x + 11, 92), fill=ink)
+            line((62, 120), (130, 120))
         elif name == "Tuning":
             for y, x in ((44, 126), (96, 66), (148, 116)):
                 line((24, y), (x - 34, y)) if x - 34 > 30 else None
@@ -690,7 +713,8 @@ class App:
         self.root.attributes("-topmost", self.ui["topmost"])
 
         self.bot = self.make_bot()
-        self.hotkeys = HotkeyPoller((VK_F6, VK_F7)) if IS_WIN else None
+        self.hotkeys = HotkeyPoller(self.key_codes()) if IS_WIN else None
+        self._key_wait = None          # the keybind that waits for its new key
         self.appraiser = self.angler = None
         self._angler_on = False
         self.appr_win = None
@@ -719,7 +743,7 @@ class App:
         self.build()
         self.paint_first(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.log(f"{APP_NAME} v{VERSION} ready. Equip your rod, then press F6.")
+        self.log(f"{APP_NAME} v{VERSION} ready. Equip your rod, then press {self.key('run')}.")
         self.tick()
 
     @staticmethod
@@ -974,11 +998,12 @@ class App:
         ctk.CTkLabel(words, text=fl.get("tag", f"AUTO FISH  v{VERSION}"), font=F(10, "bold"),
                      text_color=C["muted"]).pack(anchor="w")
         self.nav, self._nav_on = {}, {}
-        icons = ("Home", "Angler", "Setup", "Tuning", "Log", "Credits")
+        icons = ("Home", "Angler", "Setup", "Keybinds", "Tuning", "Log", "Credits")
         if not fl.get("cam_map"):
             ctk.CTkFrame(side, fg_color=C["border"], height=1).pack(fill="x", padx=18, pady=(16, 10))
         for name in (icons if not fl.get("cam_map") else ()):
-            b = ctk.CTkButton(side, text=f"   {name}", image=nav_icon(name, C["text"]), anchor="w", height=40,
+            b = ctk.CTkButton(side, text=f"   {name}", image=nav_icon(name, C["text"]), anchor="w",
+                              height=34 if fl.get("art_big") else 40,
                               corner_radius=max(8, C["radius"] - 4), fg_color="transparent",
                               hover_color=C["card2"], text_color=C["text"], font=F(13, "bold"),
                               command=lambda n=name: self.show(n))
@@ -1023,7 +1048,8 @@ class App:
         self.stage.pack(fill="both", expand=True, padx=24, pady=20)
         self._on_stage = None
         self.pages = Pages({n: ctk.CTkFrame(self.stage, fg_color=C["bg"], corner_radius=0) for n in icons},
-                           {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup, "Tuning": self.build_tuning,
+                           {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup,
+                            "Keybinds": self.build_keys, "Tuning": self.build_tuning,
                             "Log": self.build_log, "Credits": self.build_credits})
         self.pages["Home"]
         self.build_hud()
@@ -1048,7 +1074,8 @@ class App:
 
     # ----------------------------------------------------------------- security-cam sidebar
     CAMS = (("Home", "01", "OFFICE"), ("Setup", "02", "SETUP"), ("Tuning", "03", "TUNING"),
-            ("Log", "04", "LOG ROOM"), ("Credits", "05", "CREDITS"), ("Angler", "06", "ANGLER"))
+            ("Log", "04", "LOG ROOM"), ("Credits", "05", "CREDITS"), ("Angler", "06", "ANGLER"),
+            ("Keybinds", "07", "KEYBINDS"))
 
     def build_cam_side(self, side):
         bg = C["card"]
@@ -1066,8 +1093,8 @@ class App:
 
     def _cam_nodes(self):
         # page -> circle centre on the map
-        return {"Home": (148, 44), "Setup": (52, 92), "Tuning": (146, 132), "Log": (54, 200), "Credits": (148, 222),
-                "Angler": (48, 28)}
+        return {"Home": (148, 44), "Setup": (52, 92), "Tuning": (146, 132), "Log": (52, 164), "Credits": (148, 222),
+                "Angler": (48, 28), "Keybinds": (52, 230)}
 
     def _draw_cam_map(self):
         c = self.cam
@@ -1075,19 +1102,20 @@ class App:
         wall = blend(C["card"], C["text"], 0.38)
         lw = 3
         # floor plan (rooms + corridors)
-        rooms = ((96, 14, 196, 76), (8, 56, 96, 128), (100, 98, 196, 168), (8, 160, 96, 240),
-                 (100, 186, 196, 256), (8, 6, 88, 50))
+        rooms = ((96, 14, 196, 76), (8, 56, 96, 128), (100, 98, 196, 168), (8, 142, 96, 194),
+                 (100, 186, 196, 256), (8, 6, 88, 50), (8, 204, 96, 256))
         for (x0, y0, x1, y1) in rooms:
             c.create_rectangle(x0, y0, x1, y1, outline=wall, width=lw)
-        for (x0, y0, x1, y1) in ((96, 40, 96, 52), (96, 120, 100, 120), (60, 128, 60, 160),
-                                 (148, 76, 148, 98), (148, 168, 148, 186), (96, 200, 100, 200)):
+        for (x0, y0, x1, y1) in ((96, 40, 96, 52), (96, 120, 100, 120), (60, 128, 60, 142), (60, 194, 60, 204),
+                                 (148, 76, 148, 98), (148, 168, 148, 186), (96, 230, 100, 230)):
             c.create_line(x0, y0, x1, y1, fill=C["card"], width=lw + 4)
         # doorways / corridors
-        c.create_line(60, 128, 60, 160, fill=wall, width=1, dash=(3, 3))
+        c.create_line(60, 128, 60, 142, fill=wall, width=1, dash=(3, 3))
+        c.create_line(60, 194, 60, 204, fill=wall, width=1, dash=(3, 3))
         c.create_line(148, 76, 148, 98, fill=wall, width=1, dash=(3, 3))
         c.create_line(148, 168, 148, 186, fill=wall, width=1, dash=(3, 3))
         c.create_line(96, 92, 120, 92, fill=wall, width=1, dash=(3, 3))
-        c.create_line(96, 200, 120, 200, fill=wall, width=1, dash=(3, 3))
+        c.create_line(96, 230, 120, 230, fill=wall, width=1, dash=(3, 3))
         sel = getattr(self, "page", "Home")
         for name, num, _ in self.CAMS:
             x, y = self._cam_nodes()[name]
@@ -1299,7 +1327,7 @@ class App:
             self.build_wall_panel(page)
         else:
             btns.pack(fill="x", pady=(10, 4))
-        self.main_btn = ctk.CTkButton(btns, text=C["flavor"].get("start", "\u25B6   START") + "  (F6)",
+        self.main_btn = ctk.CTkButton(btns, text=C["flavor"].get("start", "\u25B6   START") + f"  ({self.key('run')})",
                                       height=58, corner_radius=C["radius"] + 2, font=F(19, "bold"),
                                       fg_color=C["accent"], text_color=C["accent_t"],
                                       hover_color=C["accent_h"], command=self.toggle)
@@ -1310,7 +1338,7 @@ class App:
                                       border_width=1, border_color=C["border"], command=self.toggle_preview)
         self.prev_btn.pack(side="left", padx=(10, 0))
         if not C["flavor"].get("feed"):
-            ctk.CTkLabel(page, text="F6 start / stop      F7 emergency stop      Preview = watch detection, no clicks",
+            ctk.CTkLabel(page, text=f"{self.key('run')} start / stop      {self.key('stop')} emergency stop      Preview = watch detection, no clicks",
                          text_color=C["muted"], font=F(11)).pack(pady=(6, 0))
         if C["flavor"].get("skin") == "night":
             ch = tk.Canvas(page, height=30, bg=C["bg"], highlightthickness=0, cursor="hand2")
@@ -1336,7 +1364,7 @@ class App:
         f.pack(fill="both", expand=True)
         steps = (("1", "Open Fisch", "Stand at the water. Windowed or fullscreen both work."),
                  ("2", "Equip your rod", "Hold the rod yourself before pressing Start."),
-                 ("3", "Press F6", "Leave Rod on 'Auto' for any rod skin. Roblox is focused for you."))
+                 ("3", f"Press {self.key('run')}", "Leave Rod on 'Auto' for any rod skin. Roblox is focused for you."))
         for num, head, text in steps:
             r = ctk.CTkFrame(f, fg_color=C["card2"], corner_radius=C["radius"] - 2)
             r.pack(fill="x", padx=10, pady=6)
@@ -1376,6 +1404,26 @@ class App:
                      text_color=C["muted"], font=F(11), justify="left", wraplength=600
                      ).pack(anchor="w", padx=14, pady=(10, 12))
 
+    # ----------------------------------------------------------------- Keybinds
+    def build_keys(self, page):
+        self.page_title(page, "Keybinds", "They work while Roblox is in front, too.")
+        f = self.scroll(page)
+        f.pack(fill="both", expand=True)
+        self.header(f, "KEYS")
+        self.key_btns = {}
+        for name, label, sub, usual in KEYBINDS:
+            r = self.row(f, label, sub)
+            if name != "stop":
+                ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
+                              text_color=C["text"], font=F(11),
+                              command=lambda n=name: self.set_key(n, 0)).pack(side="right")
+            self.key_btns[name] = ctk.CTkButton(r, text=self.key(name), width=130, fg_color=C["card2"],
+                                                hover_color=C["card2_h"], text_color=C["text"], font=F(12, "bold"),
+                                                command=lambda n=name: self.ask_key(n))
+            self.key_btns[name].pack(side="right", padx=(0, 6 if name != "stop" else 62))
+        self.key_lbl = ctk.CTkLabel(f, text="Click a key, then press the new one.", text_color=C["muted"], font=F(11), anchor="w")
+        self.key_lbl.pack(fill="x", padx=14, pady=(6, 12))
+
     # ----------------------------------------------------------------- Angler
     def build_angler(self, page):
         self.page_title(page, "Auto Angler", "Does the Angler's fish quests for you, one after another.")
@@ -1385,7 +1433,7 @@ class App:
         self.header(f, "HOW IT WORKS")
         ctk.CTkLabel(f, text=("1. Catch some fish first: it hands in fish that are already in your bag.\n"
                               "2. Stand right next to an Angler, so that \"E Talk\" shows.\n"
-                              "3. Press Start and leave the mouse alone. F7 stops it any time.\n"
+                              f"3. Press Start and leave the mouse alone. {self.key('stop')} stops it any time.\n"
                               "It takes the quest, finds the fish, hands it in and waits for the next one (about 2 min)."),
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=14)
         self.header(f, "OPTIONS")
@@ -1418,7 +1466,7 @@ class App:
                     self.show("Angler")
                     self.root.lift()
                     self.root.bell()
-            text = "\u25A0  Stop  (F7)" if on else "\u25B6  Start Auto Angler"
+            text = f"\u25A0  Stop  ({self.key('stop')})" if on else "\u25B6  Start Auto Angler"
             if btn.cget("text") != text:
                 btn.configure(text=text)
             text = f"{a.message}\nQuests done: {a.done}" + (f" / {a.count}" if a.count else "")
@@ -1448,7 +1496,86 @@ class App:
         self.angler.start()
         self.root.lower()
         self._angler_on = True
-        self.log("Auto angler: started, F7 to stop")
+        self.log(f"Auto angler: started, {self.key('stop')} to stop")
+
+    # ----------------------------------------------------------------- keybinds
+    def key(self, name):
+        return KEY_NAMES.get(self.ui["keys"][name], "not set")
+
+    def key_codes(self):
+        return tuple(vk for vk in self.ui["keys"].values() if vk)
+
+    def ask_key(self, name):
+        """The next key pressed in this window becomes the keybind."""
+        self._key_done()
+        self._key_wait, self._key_t = name, time.time()
+        self.key_btns[name].configure(text="press a key...", fg_color=C["accent"], text_color=C["accent_t"])
+        self.key_lbl.configure(text="F1-F8, F12, Insert, Delete, Home, End, Page Up / Down, Pause or the number pad. Esc = cancel.",
+                               text_color=C["muted"])
+        self.root.focus_force()
+        self._key_bind = self.root.bind("<KeyPress>", self._key_pressed, add="+")
+
+    def _key_done(self):
+        if self._key_wait is None:
+            return
+        name, self._key_wait = self._key_wait, None
+        self.root.unbind("<KeyPress>", self._key_bind)
+        if self.hotkeys is not None:
+            self.hotkeys.set_keys(self.key_codes())       # and forget what was pressed meanwhile
+        if self.key_btns[name].winfo_exists():
+            self.key_btns[name].configure(text=self.key(name), fg_color=C["card2"], text_color=C["text"])
+
+    def _key_pressed(self, e):
+        if self._key_wait is None:
+            return
+        vk, name = e.keycode, self._key_wait
+        if vk == 0x1B:
+            self._key_done()
+            self.key_lbl.configure(text="Click a key, then press the new one.", text_color=C["muted"])
+            return
+        other = next((label for n, label, _, _ in KEYBINDS if n != name and self.ui["keys"][n] == vk), None)
+        if vk not in KEY_NAMES or other:
+            self.key_lbl.configure(text=f"{KEY_NAMES[vk]} is already used for: {other}" if other else
+                                   "That key can't be used (Fisch, Roblox or typing needs it). Try another one.",
+                                   text_color=C["red"])
+            return
+        self.set_key(name, vk)
+
+    def set_key(self, name, vk):
+        self._key_done()
+        if self.ui["keys"][name] == vk:
+            return
+        self.ui["keys"][name] = vk
+        self.save()
+        if self.hotkeys is not None:
+            self.hotkeys.set_keys(self.key_codes())
+        self.log(f"Keybind: {next(b[1] for b in KEYBINDS if b[0] == name)} = {self.key(name)}")
+        self.root.after(20, self.rebuild)                 # the keys are written in many places
+
+    def hotkey(self, vk):
+        name = next((n for n, k in self.ui["keys"].items() if k == vk), None)
+        appraising = self.appraiser is not None and self.appraiser.running
+        if name == "run":
+            if self.angler is not None and self.angler.running:
+                self.angler.stop()
+            elif appraising:
+                self.log(f"Auto Appraise is running: {self.key('stop')} stops it")
+            else:
+                self.toggle()
+        elif name == "stop":
+            self.stop()
+            for tool in (self.appraiser, self.angler):
+                if tool is not None:
+                    tool.stop()
+        elif name == "appraise":
+            if appraising:
+                self.appraiser.stop()
+                return
+            self.open_appraise()
+            self.appr_toggle()
+        elif name == "angler":
+            self.pages["Angler"]                          # its texts live there
+            self.toggle_angler(self.ui.get("angler", {}).get("count", 0))
 
     # ----------------------------------------------------------------- Tuning
     def build_tuning(self, page):
@@ -1711,6 +1838,9 @@ class App:
                      "Fish that get away are counted as catches.")
 
     # ----------------------------------------------------------------- auto appraise (gamepass)
+    def _or_key(self, name):
+        return f" or {self.key(name)}" if self.ui["keys"][name] else ""
+
     def open_appraise(self):
         if getattr(self, "appr_win", None) is not None:
             try:
@@ -1722,7 +1852,7 @@ class App:
         cfg = self.ui.setdefault("appraise", {"count": 20, "delay": 2.5})
         w = ctk.CTkToplevel(self.root)
         w.title(f"{APP_NAME} - Auto Appraise")
-        w.geometry("600x700")
+        w.geometry("600x760")
         self.paint_first(w)
         w.configure(fg_color=C["bg"])
         w.attributes("-topmost", True)
@@ -1734,18 +1864,35 @@ class App:
             self.appr_win = None
             w.destroy()
         w.protocol("WM_DELETE_WINDOW", closed)
+        foot = ctk.CTkFrame(w, fg_color=C["card"], corner_radius=C["radius"])      # always in sight
+        foot.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
         f = self.scroll(w, border_width=0)
-        f.pack(fill="both", expand=True, padx=12, pady=12)
+        f.pack(fill="both", expand=True, padx=12, pady=(12, 8))
+
+        def step(num, head, text):
+            r = ctk.CTkFrame(f, fg_color="transparent")
+            r.pack(fill="x", padx=10, pady=(12, 2))
+            dot = ctk.CTkFrame(r, width=28, height=28, corner_radius=14, fg_color=C["accent"])
+            dot.pack(side="left", anchor="n", padx=(0, 10), pady=2)
+            ctk.CTkLabel(dot, text=num, width=12, height=16, text_color=C["accent_t"], fg_color="transparent",
+                         font=F(13, "bold")).place(relx=0.5, rely=0.5, anchor="center")
+            col = ctk.CTkFrame(r, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col, text=head, text_color=C["text"], font=F(13, "bold"), height=20).pack(anchor="w")
+            ctk.CTkLabel(col, text=text, text_color=C["muted"], font=F(11), justify="left").pack(anchor="w")
         ctk.CTkLabel(f, text="Auto Appraise  (Appraise Anywhere gamepass)", text_color=C["text"],
                      font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
-        ctk.CTkLabel(f, text=("1. In Fisch, put the fish in a hotbar slot, hold it and open the bag.\n"
-                              "2. Press Set, then hover the mouse over that button in Roblox for 3 s.\n"
-                              "3. Pick the mutations you want below: it stops when the fish gets one.\n"
-                              "4. Press Start and keep the bag open. F7 stops it any time. Each appraisal costs C$."),
+        ctk.CTkLabel(f, text="Appraises one fish again and again until it gets a mutation you want.\n"
+                             "You need the gamepass, and every appraisal costs C$.",
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=10)
+        step("1", "Get your fish ready in Roblox",
+             "Put the fish in your hotbar and hold it. Then open your bag and\n"
+             "click the fish, so that you can see the Appraise button.")
+        step("2", "Show the macro where the Appraise button is",
+             "Press Set, then move your mouse onto the button in Roblox.\n"
+             "Don't click, just keep it there for 3 seconds. You only do this once.")
         status = {}
-        rows = (("appraise", "Appraise button", "in your inventory (needed)"),
-                ("confirm", "Yes / confirm button", "if a pop-up asks (optional)"))
+        rows = (("appraise", "Appraise button", None),)
         for key, label, sub in rows:
             r = self.row(f, label, sub)
             st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
@@ -1781,7 +1928,10 @@ class App:
         known = [n for group in (MUTATIONS, ATTRIBUTES, EVENT_MUTATIONS) for n, _ in group]
         have = cfg.get("wanted")
         cfg["wanted"] = [n for n in known if n in have] if isinstance(have, list) else []
-        r = self.row(f, "Stop when it gets", "click the ones you want; none = it does all of them")
+        step("3", "Pick the mutations you want",
+             "It stops as soon as your fish gets one of them.\n"
+             "If you pick none, it never stops for a good one.")
+        r = self.row(f, "Stop when it gets")
         picked = ctk.CTkLabel(r, text="", text_color=C["accent"], font=F(11, "bold"))
         ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
                       text_color=C["text"], font=F(11),
@@ -1818,14 +1968,16 @@ class App:
         picked.configure(text=f"{len(cfg['wanted'])} picked")
         nv = tk.StringVar(value=str(cfg.get("count", 20)))
         dv = tk.StringVar(value=str(cfg.get("delay", 2.5)))
-        r = self.row(f, "How many appraisals", "stops after this many")
+        step("4", "Choose how many times",
+             "It stops after this many, even if you didn't get your mutation.")
+        r = self.row(f, "How many appraisals")
         ctk.CTkEntry(r, textvariable=nv, width=70, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(12)).pack(side="right")
         r = self.row(f, "Seconds between appraisals", "raise it if appraisals get skipped")
         ctk.CTkEntry(r, textvariable=dv, width=70, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(12)).pack(side="right")
-        prog = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12), wraplength=490, justify="left")
-        btn = ctk.CTkButton(f, text="\u25B6  Start appraising", height=44, fg_color=C["accent"],
+        prog = ctk.CTkLabel(foot, text="", text_color=C["text"], font=F(12), wraplength=530, justify="left")
+        btn = ctk.CTkButton(foot, text="\u25B6  Start appraising", height=44, fg_color=C["accent"],
                             hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"))
 
         ended = [""]                       # why the last run stopped
@@ -1839,7 +1991,7 @@ class App:
                 self.appraiser.stop()
                 return
             if not cfg.get("appraise"):
-                prog.configure(text="Set the Appraise button first.", text_color=C["red"])
+                prog.configure(text="Set the Appraise button first (step 2).", text_color=C["red"])
                 return
             self.stop()                    # fishing, a countdown or an equip: never both at once
             if self.angler is not None:
@@ -1855,14 +2007,13 @@ class App:
             self.save()
             ended[0] = ""
             self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
-                                           tuple(cfg["confirm"]) if cfg.get("confirm") else None,
-                                           None,        # a watch spot changes with every roll: it always stopped after 1
+                                           None, None,
                                            cfg["count"], cfg["delay"],
                                            lambda m: self.root.after(0, lambda: self.log(m)), done,
                                            wanted=cfg["wanted"])
             self.appraiser.start()
-            btn.configure(text="\u25A0  Stop (F7)")
-            self.log(f"Auto appraise: {cfg['count']} appraisals, F7 to stop")
+            btn.configure(text=f"\u25A0  Stop ({self.key('stop')})")
+            self.log(f"Auto appraise: {cfg['count']} appraisals, {self.key('stop')} to stop")
 
         def tick():
             if self.appr_win is None:
@@ -1878,8 +2029,12 @@ class App:
                                text_color=C["text"] if fine else C["red"])
             w.after(300, tick)
         btn.configure(command=toggle)
-        btn.pack(fill="x", padx=10, pady=(12, 4))
-        prog.pack(anchor="w", padx=10, pady=(0, 10))
+        self.appr_toggle = toggle
+        btn.pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(foot, text=f"Press Start{self._or_key('appraise')}, keep the bag open and leave the mouse alone. "
+                                f"{self.key('stop')} stops it.",
+                     text_color=C["muted"], font=F(11), height=18).pack(anchor="w", padx=12)
+        prog.pack(anchor="w", padx=12, pady=(0, 10))
         tick()
 
     def run_setup_check(self):
@@ -2461,7 +2616,7 @@ class App:
 
         split = int(w * 0.6)
         paw("door", 0, split - 8, "#7af5c8" if door_on else "#ff79c6",
-            "STOP  >w<" if door_on else "START  :3", "F7 to stop" if door_on else "F6  \u00b7  boop to fish")
+            "STOP  >w<" if door_on else "START  :3", f"{self.key('stop')} to stop" if door_on else f"{self.key('run')}  \u00b7  boop to fish")
         paw("light", split + 8, w - 4, "#fff1a8" if light_on else "#c9a8ff", "PEEK",
             "preview on" if light_on else "preview  \u00b7  no clicks")
         # sparkle that walks around the start paw while running
@@ -2542,7 +2697,7 @@ class App:
         cy = (h - 4) // 2
         door_face = "#2fbf4a" if door_on else "#d7261e"
         button("door", 62, cy, 34, door_face, door_on, "STOP" if door_on else "START",
-               "DOOR  \u00b7  F7 to stop" if door_on else "DOOR  \u00b7  F6")
+               f"DOOR  \u00b7  {self.key('stop')} to stop" if door_on else f"DOOR  \u00b7  {self.key('run')}")
         light_face = "#fff6c8" if light_on else "#9aa0a6"
         button("light", split + 62, cy, 30, light_face, light_on, "LIGHT",
                "PREVIEW ON" if light_on else "PREVIEW  \u00b7  no clicks")
@@ -2741,17 +2896,12 @@ class App:
 
     def tick(self):
         try:
+            if self._key_wait is not None and (self.page != "Keybinds" or time.time() - self._key_t > 8):
+                self._key_done()                  # never leave the stop key switched off
             if self.hotkeys is not None:
                 for vk in self.hotkeys.poll():
-                    if vk == VK_F6 and self.angler is not None and self.angler.running:
-                        self.angler.stop()
-                    elif vk == VK_F6:
-                        self.toggle()
-                    elif vk == VK_F7:
-                        self.stop()
-                        for tool in (self.appraiser, self.angler):
-                            if tool is not None:
-                                tool.stop()
+                    if self._key_wait is None:
+                        self.hotkey(vk)
         except Exception:
             pass
         low = bool(getattr(self.cfg, "low_perf", False))
@@ -2780,10 +2930,10 @@ class App:
         if self.starting:
             pass
         elif self._equip_pending:
-            self.show_val("status", self.status, text=f"Equipping {self.cfg.equip_rod}...  F7 = stop",
+            self.show_val("status", self.status, text=f"Equipping {self.cfg.equip_rod}...  {self.key('stop')} = stop",
                           text_color=C["amber"])
         elif not running:
-            self.show_val("status", self.status, text="Ready.  Equip your rod and press F6.",
+            self.show_val("status", self.status, text=f"Ready.  Equip your rod and press {self.key('run')}.",
                           text_color=C["muted"])
         else:
             msg = {BotState.CASTING: "Casting...",
@@ -2835,7 +2985,7 @@ class App:
         active = running or self.starting or self._equip_pending
         stop_mode = active and not self.preview
         self.show_val("mainbtn", self.main_btn,
-                      text=(fl.get("stop", "\u25A0   STOP") + "  (F7)") if stop_mode else fl.get("start", "\u25B6   START") + "  (F6)",
+                      text=(fl.get("stop", "\u25A0   STOP") + f"  ({self.key('stop')})") if stop_mode else fl.get("start", "\u25B6   START") + f"  ({self.key('run')})",
                       fg_color=C["red"] if stop_mode else C["accent"],
                       hover_color=C["red_h"] if stop_mode else C["accent_h"],
                       text_color=C["red_t"] if stop_mode else C["accent_t"])
@@ -2891,7 +3041,7 @@ class App:
                       text="\u2714  Roblox window found" if self._roblox_ok else "\u2716  Roblox window not found",
                       text_color=C["green"] if self._roblox_ok else C["red"])
         if running and not self.preview:
-            self.show_val("hud", self.hud_lbl, text=f"\u25CF {name.upper()}   {tel.catches} caught   F7 = stop", fg=col)
+            self.show_val("hud", self.hud_lbl, text=f"\u25CF {name.upper()}   {tel.catches} caught   {self.key('stop')} = stop", fg=col)
             if not self.hud_on:
                 rect = find_roblox_client_rect() if IS_WIN else (0, 0, 1200, 800)
                 if rect:
