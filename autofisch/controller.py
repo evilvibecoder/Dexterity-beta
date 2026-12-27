@@ -43,6 +43,8 @@ class ReelController:
         self._fish_vel: float = 0.0
         self._holding: bool = False
         self._last_flip_t: float = -1.0
+        self._spam_owed: float = 0.0                  # spam clicking: push asked for but not given yet
+        self._spam_t: Optional[float] = None
 
         # Anti-Perfect Catch state (resets every catch)
         self._reel_start_t: Optional[float] = None
@@ -91,6 +93,8 @@ class ReelController:
         self._fish_vel = 0.0
         self._holding = False
         self._last_flip_t = -1.0
+        self._spam_owed = 0.0
+        self._spam_t = None
         self._reel_start_t = None
         self._perfect_broken = False
         self._break_start_t = None
@@ -135,6 +139,27 @@ class ReelController:
             self._reclicks_during_inv += 1
             # give the re-click time to work: only wrong-way motion AFTER it proves inversion
             self._inv_score = min(self._inv_score, 0.12)
+
+    SPAM_SPAN = 0.15        # signal at which spam clicking turns into a full hold / full release
+    SPAM_STEP = 0.010       # smaller = faster clicks
+
+    def _spam_right(self, signal: float, right: bool, now: float) -> bool:
+        """Spam clicking: push right for just the share of the time the signal asks for (none = half
+        the time, which keeps the bar in place). Far off it is a plain hold or release, so the
+        lost-click and flipped-controls checks see the same steady button as with smooth."""
+        push = max(-1.0, min(1.0, signal / self.SPAM_SPAN))
+        dt = 0.0 if self._spam_t is None else max(0.0, min(0.05, now - self._spam_t))
+        self._spam_t = now
+        if abs(push) >= 1.0:
+            self._spam_owed = 0.0
+            return push > 0.0
+        self._spam_owed += (push - (1.0 if right else -1.0)) * dt
+        if self._spam_owed >= self.SPAM_STEP:
+            right = True
+        elif self._spam_owed <= -self.SPAM_STEP:
+            right = False
+        self._spam_owed = max(-0.06, min(0.06, self._spam_owed))
+        return right
 
     def _apply_inversion(self, want_right: bool) -> bool:
         return (not want_right) if self._controls_inverted else want_right
@@ -711,11 +736,14 @@ class ReelController:
         elif signal < -db:
             want_right = False
 
+        spam = self.config.reel_clicks == "spam"
+        if spam:
+            want_right = self._spam_right(signal, cur_want_right, now)
         desired_hold = self._apply_inversion(want_right)
         min_dwell = 0.020 if bar_w < 0.08 else 0.026
         if desired_hold != self._holding:
             urgent_err = 0.075 if crit_or_wide >= 0.45 else 0.05
-            if abs(error) > urgent_err or (now - self._last_flip_t) >= min_dwell:
+            if spam or abs(error) > urgent_err or (now - self._last_flip_t) >= min_dwell:
                 self._holding = desired_hold
                 self._last_flip_t = now
 

@@ -41,6 +41,13 @@ Auto-equip
 Perfect cast
   Holds the cast and lets go at the top of the power meter (any camera zoom).
   If no meter shows up it just casts normally. "Release point" in Tuning fine-tunes it.
+  Turned off, it casts again as soon as the game allows it after a catch: it waits a little
+  less each time until a cast is ignored, then stays just above that.
+
+Spam click reeling (Tuning > General, off by default)
+  Fast little clicks instead of the smooth holds. Try it if the bar trails the fish, for
+  example with a small bar or a laggy game. Not used with the rods that have their own reel
+  on the beat (Lullaby).
 
 Ease of use (Tuning > Ease of use)
   - Pause when you leave Roblox (off by default): lets go of the mouse while you use another window and
@@ -63,8 +70,11 @@ Auto Angler (the Angler tab)
 Auto Appraise (Appraise Anywhere gamepass)
   Home > Auto Appraise. Open your inventory with the fish selected, then point out the
   Appraise button (and the Yes button if a pop-up asks) by pressing Set and hovering over it
-  for 3 seconds. Optional watch spot: it stops when that spot changes (e.g. where a mutation
-  tag would show). Set how many appraisals; F7 stops it. Each appraisal costs C$.
+  for 3 seconds. Click the mutations you want: it reads the big label over your character and
+  stops as soon as the fish has one of them. Hold the fish and keep the bag open. It also stops
+  when it can't read the label, so it doesn't roll a good mutation away. Needs Windows' own text
+  reader (English). Without mutations picked it can stop when a watch spot changes instead.
+  Set how many appraisals at most; F7 stops it. Each appraisal costs C$.
 
 Fake-bite protection
   A bite only counts when the same track, at the same place and with the same bar size, is

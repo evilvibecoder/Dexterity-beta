@@ -314,10 +314,10 @@ class Control(unittest.TestCase):
         self.assertFalse(c._controls_inverted)
         self.assertTrue(o.hold_mouse)
 
-    def follow(self, lag, extra, dt, w=.25, acc=2.4, seeds=6):
+    def follow(self, lag, extra, dt, w=.25, acc=2.4, seeds=6, clicks="smooth"):
         out = []
         for s in range(seeds):
-            c = ReelController(AppConfig()); c.latency_extra = extra
+            c = ReelController(AppConfig(reel_clicks=clicks)); c.latency_extra = extra
             x, v, hold, q, nx, ok = .5, 0., False, deque(), 0., []
             for i in range(5000):
                 t = i * .002
@@ -343,9 +343,56 @@ class Control(unittest.TestCase):
         self.assertGreater(on, off + .03, (off, on))
 
     def test_missing_data(self):
-        c = ReelController(AppConfig())
-        for i in range(20):
-            self.assertIn(c.update(DetectionResult(), i * .02).hold_mouse, (True, False))
+        for clicks in ("smooth", "spam"):
+            c = ReelController(AppConfig(reel_clicks=clicks))
+            for i in range(20):
+                self.assertIn(c.update(DetectionResult(), i * .02).hold_mouse, (True, False))
+
+    def test_spam_follows_as_well_as_smooth(self):
+        self.assertEqual(AppConfig().reel_clicks, "smooth")
+        for lag, dt, w in ((.05, 1 / 70, .25), (.05, 1 / 70, .10), (.08, 1 / 60, .14)):
+            smooth, spam = (self.follow(lag, 0., dt, w, seeds=3, clicks=k) for k in ("smooth", "spam"))
+            self.assertGreater(spam, smooth - .01, (lag, dt, w, smooth, spam))
+
+    def test_spam_clicks_when_near_and_holds_when_far(self):
+        def presses(f, x):
+            c, n, was, h = ReelController(AppConfig(reel_clicks="spam")), 0, False, []
+            for i in range(100):
+                h.append(c.update(det(f, x, .25), 5 + i * .012).hold_mouse); n += h[-1] and not was; was = h[-1]
+            return n, np.mean(h[10:])
+        n, held = presses(.5, .5)
+        self.assertGreaterEqual(n, 8); self.assertTrue(.35 < held < .65, held)
+        self.assertEqual(presses(.8, .3), (1, 1.)); self.assertEqual(presses(.2, .7)[1], 0.)
+        self.assertEqual(presses(.99, .7)[1], 1.); self.assertEqual(presses(.01, .3)[1], 0.)       # ends of the track
+
+    def recover(self, clicks, flipped=False, lose=0.):
+        """Bar under the fish (share of the last 6 s) when the controls are flipped / clicks get lost."""
+        rng, c = np.random.default_rng(3), ReelController(AppConfig(reel_clicks=clicks))
+        x, v, sent, game, hist, last, ok = .5, 0., False, False, [], -9., []
+        for i in range(1200):
+            t = 5 + i * .012
+            f = .5 + .25 * np.sin(.8 * t)
+            hold = c.update(det(f, x, .25), t).hold_mouse
+            if hold != sent:
+                sent = hold
+                if rng.random() >= lose: game = hold
+            hist = [q for q in hist if t - q[0] <= .30] + [(t, x)]                   # the engine's watchdog
+            if len(hist) >= 6 and t - last > .45 and t - c._last_flip_t > .50:
+                dv, right = hist[-1][1] - hist[0][1], hold != c._controls_inverted
+                at_l, at_r = x <= .14, x >= .86
+                pinned = abs(dv) < .005 and (at_l if right else at_r)
+                if pinned or (right and dv < -.02 and not at_r) or (not right and dv > .02 and not at_l):
+                    game, last = hold, t; c.notify_watchdog_reclick(t, pinned)
+            for _ in range(6):
+                v += (2.4 if game != flipped else -2.4) * .002; x += v * .002
+                if x < .125: x, v = .125, 0.
+                if x > .875: x, v = .875, 0.
+            if i > 700: ok.append(abs(f - x) <= .125)
+        return float(np.mean(ok))
+
+    def test_spam_gets_over_flipped_controls_and_lost_clicks(self):
+        self.assertGreater(self.recover("spam", flipped=True), .95)
+        self.assertGreater(self.recover("spam", lose=.1), .95)
 
 
 @unittest.skipUnless(os.path.isdir(CAP), "no real captures here")

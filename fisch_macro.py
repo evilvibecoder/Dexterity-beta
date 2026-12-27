@@ -46,6 +46,7 @@ from autofisch.config import AppConfig, RoiConfig
 from autofisch.engine import FischEngine
 from autofisch.angler import AutoAngler
 from autofisch.appraise import AutoAppraiser, to_rel
+from autofisch.mutations import ATTRIBUTES, EVENT_MUTATIONS, MUTATIONS
 from autofisch.state_machine import BotState, FishingBot
 from autofisch.win32_utils import (
     HotkeyPoller,
@@ -715,9 +716,33 @@ class App:
         self._roblox_t = 0.0
 
         self.build()
+        self.paint_first(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.log(f"{APP_NAME} v{VERSION} ready. Equip your rod, then press F6.")
         self.tick()
+
+    @staticmethod
+    def paint_first(win):
+        """Opened or brought back from the taskbar, a window draws its parts one by one on black.
+        Keep it see-through until everything is drawn."""
+        busy = [False]
+
+        def shown(ev):
+            if ev.widget is not win or busy[0]:
+                return
+            busy[0] = True
+            try:
+                win.attributes("-alpha", 0.0)
+                win.update()
+            except tk.TclError:                              # closed meanwhile
+                pass
+            finally:
+                busy[0] = False
+                try:
+                    win.attributes("-alpha", 1.0)
+                except tk.TclError:
+                    pass
+        win.bind("<Map>", shown, add="+")
 
     def set_icon(self):
         """Title bar / taskbar: the Dexterity fish instead of the toolkit's default icon."""
@@ -1428,6 +1453,8 @@ class App:
         self.select(f, "Shake", list(SHAKE_MODES),
                     SHAKE_LABEL.get(self.cfg.auto_shake_mode, "Enter (recommended)"), self.set_shake,
                     sub="Enter just presses Enter - no UI navigation")
+        self.switch(f, "Spam click reeling", lambda: self.cfg.reel_clicks == "spam", self.set_spam,
+                    sub="Fast little clicks instead of smooth holds. Off = smooth (default)")
         yield
         self.slider(f, "Max wait for a bite", "wait_timeout_sec", 4, 60, 56, lambda v: f"{v:.0f} s",
                     sub="Recasts after this long. Raise it for slow-lure rods.")
@@ -1683,7 +1710,8 @@ class App:
         cfg = self.ui.setdefault("appraise", {"count": 20, "delay": 2.5})
         w = ctk.CTkToplevel(self.root)
         w.title(f"{APP_NAME} - Auto Appraise")
-        w.geometry("560x560")
+        w.geometry("600x700")
+        self.paint_first(w)
         w.configure(fg_color=C["bg"])
         w.attributes("-topmost", True)
         self.appr_win = w
@@ -1700,12 +1728,13 @@ class App:
                      font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
         ctk.CTkLabel(f, text=("1. In Fisch, open your inventory and select the fish to appraise.\n"
                               "2. Press Set, then hover the mouse over that button in Roblox for 3 s.\n"
-                              "3. Press Start. F7 stops it any time. Each appraisal costs C$."),
+                              "3. Pick the mutations you want below: it stops when the fish gets one.\n"
+                              "4. Press Start and keep the bag open. F7 stops it any time. Each appraisal costs C$."),
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=10)
         status = {}
         rows = (("appraise", "Appraise button", "in your inventory (needed)"),
                 ("confirm", "Yes / confirm button", "if a pop-up asks (optional)"),
-                ("watch", "Watch spot", "stops when it changes, e.g. a mutation tag (optional)"))
+                ("watch", "Watch spot", "not needed with mutations picked; else stops when it changes (optional)"))
         for key, label, sub in rows:
             r = self.row(f, label, sub)
             st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
@@ -1738,6 +1767,44 @@ class App:
             self.save()
             refresh()
         refresh()
+        known = [n for group in (MUTATIONS, ATTRIBUTES, EVENT_MUTATIONS) for n, _ in group]
+        have = cfg.get("wanted")
+        cfg["wanted"] = [n for n in known if n in have] if isinstance(have, list) else []
+        r = self.row(f, "Stop when it gets", "click the ones you want")
+        picked = ctk.CTkLabel(r, text="", text_color=C["accent"], font=F(11, "bold"))
+        ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
+                      text_color=C["text"], font=F(11),
+                      command=lambda: want(None)).pack(side="right")
+        picked.pack(side="right", padx=(0, 8))
+        chips = {}
+
+        def paint(name):
+            on = name in cfg["wanted"]
+            chips[name].configure(fg_color=C["accent"] if on else C["card2"],
+                                  hover_color=C["accent_h"] if on else C["card2_h"],
+                                  text_color=C["accent_t"] if on else C["text"])
+
+        def want(name):
+            """Click = on / off; None = all off."""
+            old = list(cfg["wanted"])
+            cfg["wanted"] = [n for n in known if (n in old) != (n == name)] if name else []
+            for n in ([name] if name else old):
+                paint(n)
+            picked.configure(text=f"{len(cfg['wanted'])} picked")
+            self.save()
+        for title, group in (("", MUTATIONS), ("Shiny / size", ATTRIBUTES), ("Only during events", EVENT_MUTATIONS)):
+            if title:
+                ctk.CTkLabel(f, text=title, text_color=C["muted"], font=F(10, "bold"), height=16
+                             ).pack(anchor="w", padx=14, pady=(8, 2))
+            grid = ctk.CTkFrame(f, fg_color="transparent")
+            grid.pack(fill="x", padx=12)
+            for i, (name, mult) in enumerate(group):
+                grid.grid_columnconfigure(i % 4, weight=1, uniform="m")
+                chips[name] = ctk.CTkButton(grid, text=name + (f"  {mult:g}x" if mult else ""), width=60, height=26,
+                                            corner_radius=8, font=F(11), command=lambda n=name: want(n))
+                chips[name].grid(row=i // 4, column=i % 4, sticky="ew", padx=2, pady=2)
+                paint(name)
+        picked.configure(text=f"{len(cfg['wanted'])} picked")
         nv = tk.StringVar(value=str(cfg.get("count", 20)))
         dv = tk.StringVar(value=str(cfg.get("delay", 2.5)))
         r = self.row(f, "How many appraisals", "stops after this many")
@@ -1776,7 +1843,8 @@ class App:
                                            tuple(cfg["confirm"]) if cfg.get("confirm") else None,
                                            tuple(cfg["watch"]) if cfg.get("watch") else None,
                                            cfg["count"], cfg["delay"],
-                                           lambda m: self.root.after(0, lambda: self.log(m)), done)
+                                           lambda m: self.root.after(0, lambda: self.log(m)), done,
+                                           wanted=cfg["wanted"])
             self.appraiser.start()
             btn.configure(text="\u25A0  Stop (F7)")
             self.log(f"Auto appraise: {cfg['count']} appraisals, F7 to stop")
@@ -1786,7 +1854,8 @@ class App:
                 return
             a = self.appraiser
             if a is not None:
-                prog.configure(text=f"Appraised {a.done} / {a.count}" + ("" if a.running else "  - finished"),
+                prog.configure(text=f"Appraised {a.done} / {a.count}" + ("" if a.running else "  - finished")
+                               + (f"   \u00b7   {a.last_seen}" if getattr(a, "last_seen", "") else ""),
                                text_color=C["text"])
             w.after(300, tick)
         btn.configure(command=toggle)
@@ -1882,6 +1951,10 @@ class App:
             s.set(getattr(self.cfg, attr))
             lbl.configure(text=fmt(getattr(self.cfg, attr)))
         self.save()
+
+    def set_spam(self, on):
+        self.cfg.reel_clicks = "spam" if on else "smooth"
+        self.log("Reeling: " + ("spam click" if on else "smooth"))
 
     def set_shake(self, label):
         self.cfg.auto_shake_mode = SHAKE_MODES[label]

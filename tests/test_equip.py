@@ -395,6 +395,97 @@ def appraise_doesnt_click_other_windows():
                       c0.append(1), time.sleep(1.2), a.stop())) if (c0 := []) is not None else None
     assert hasattr(A, "is_roblox_foreground") and len(c) <= 3, f"{len(c)} clicks; keeps clicking while another window is in front"
 
+# ---- appraise until a wanted mutation shows up
+def fish_label(tag=None, name="Red Snapper", kg="2.2Kg", col=(150, 90, 230), H=1080, banner=None, junk=False):
+    """The label over the character with the bag open, laid out like on the live game (blurred background)."""
+    from PIL import Image, ImageDraw, ImageFont
+    W = H * 16 // 9; im = Image.new("RGB", (W, H), (90, 84, 80)); d = ImageDraw.Draw(im)
+    def put(t, y, size, c, bold=True):
+        f = ImageFont.truetype("C:/Windows/Fonts/" + ("segoeuib.ttf" if bold else "segoeuii.ttf"), int(size * H))
+        d.text((W / 2, y * H), t, font=f, fill=c, anchor="mm", stroke_width=max(1, H // 540), stroke_fill=(15, 15, 15))
+    n = .592 if tag or junk else .561
+    if banner: put(banner, .575, .030, (240, 240, 240))
+    else:
+        put("someone (@player12345)", .528, .017, (170, 170, 170), False)
+        if tag: put(tag, .553, .024, col)
+        if junk: put("\u2591\u2592\u2591\u2592", .553, .024, (99, 90, 86))
+        put(name, n, .035, (120, 230, 140)); put(kg, n + .038, .018, (250, 250, 250))
+    return np.asarray(im)[:, :, ::-1]
+
+class LabelSct:
+    img = None
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def grab(self, d):
+        a = LabelSct.img[d["top"]:d["top"] + d["height"], d["left"]:d["left"] + d["width"]]
+        return np.dstack([a, np.full(a.shape[:2], 255, np.uint8)])
+
+def appr_want(shots, wanted, count=20, watch=None, **kw):
+    """shots[k] = the label after k appraisals (the last one stays)."""
+    from autofisch import screentext
+    if screentext.available(): print("   (no text reader here: skipped)"); return None
+    clicks, dones = [], []; H, W = shots[0].shape[:2]
+    def click(*p, **k): clicks.append(p); LabelSct.img = shots[min(len(clicks), len(shots) - 1)]
+    LabelSct.img = shots[0]
+    a = A.AutoAppraiser((.40, .68), None, watch, count, .8, lambda m: None, dones.append, wanted=wanted); a.delay = a.PAUSE = .01
+    p = dict(mss=type("M", (), {"mss": LabelSct}), move_and_click=click, find_roblox_client_rect=lambda: (0, 0, W, H),
+             ensure_roblox_cast_ready=lambda r: None, is_roblox_foreground=lambda: True); p.update(kw)
+    with Patch(A, **p):
+        a.start(); a._th.join(60); assert not a.running
+    return a, len(clicks), dones[0]
+
+@test
+def appraise_wanted_stops_on_it():
+    L = fish_label
+    for H in (720, 1080, 1440):
+        r = appr_want([L(H=H), L("Albino", kg="3.1Kg", H=H), L(kg="1.9Kg", H=H), L("Abyssal", kg="2.7Kg", col=(60, 80, 220), H=H), L(kg="9Kg", H=H)], ["Mythical", "Abyssal"])
+        if r is None: return
+        a, n, why = r; eq((n, a.done, why), (3, 3, "got Abyssal!"), H); assert "Abyssal" in a.last_seen, a.last_seen
+    eq(appr_want([L("Shrouded")], ["Shrouded"])[1:], (0, "it already has Shrouded!"), "costs nothing")
+    eq(appr_want([L(name="Frozen Pike"), L(name="Frozen Pike", kg="3Kg"), L("Frozen", name="Frozen Pike", kg="4Kg")], ["Frozen"])[1:], (2, "got Frozen!"), "fish named like a mutation")
+    eq(appr_want([L(), L(kg="3Kg"), L("Shiny Hexed", kg="4Kg")], ["Shiny"], watch=(.5, .57))[1:], (2, "got Shiny!"))
+    eq(appr_want([L(), L(kg="3Kg"), L(kg="4Kg")], ["Shiny"], count=2)[1:], (2, "done"))
+
+@test
+def appraise_wanted_never_clicks_blind():
+    L = fish_label; blank = np.full((1080, 1920, 3), 80, np.uint8)
+    if appr_want([blank], ["Midas"], count=1) is None: return
+    a, n, why = appr_want([blank], ["Midas"]); eq(n, 0); assert "can't see" in why, why
+    a, n, why = appr_want([L(), blank], ["Midas"]); eq(n, 1); assert "can't see" in why, why
+    a, n, why = appr_want([L(), L(banner="The morning has arrived!")], ["Midas"]); eq(n, 1, why)
+    a, n, why = appr_want([L(), L(junk=True, kg="3Kg")], ["Midas"]); eq(n, 1, why); assert "can't read" in why, why
+    a, n, why = appr_want([L()], ["Midas"]); eq(n, 3, why); assert "nothing changes" in why, why
+    from autofisch import screentext
+    with Patch(screentext, available=lambda: "no language"):
+        n = []; d = []
+        with Patch(A, find_roblox_client_rect=lambda: (0, 0, 9, 9), move_and_click=lambda *p: n.append(p)):
+            b = A.AutoAppraiser((.4, .6), None, None, 5, 1, lambda m: None, d.append, wanted=["Midas"]); b.start(); b._th.join(5)
+        assert not n and "can't read text" in d[0], (n, d)
+
+@test
+def appraise_mutation_names():
+    from autofisch import mutations as M
+    for i, n in enumerate(M.KNOWN):
+        eq(M.find(n, [n]), n); hit = M.find(n, [o for o in M.KNOWN if o != n]); assert hit is None, (n, hit)
+    for text, want, hit in (("Abyssa1", "Abyssal", 1), ("prismati", "Mythical", 0), ("Mythlcai", "Mythical", 1), ("Si1ver", "Silver", 1),
+                            ("Forest Spirit", "Spirit", 0), ("Shiny Spirit", "Spirit", 1), ("Biq", "Big", 0), ("Bigeye", "Big", 0),
+                            ("Tiny", "Shiny", 0), ("Bio luminescent", "Bioluminescent", 1), ("Luminescent", "Bioluminescent", 0),
+                            ("Ambers", "Amber", 1), ("Super Tanned", "Tanned", 0), ("Goldenly", "Lucky Gold", 0)):
+        eq(M.find(text, [want]), want if hit else None, text)
+    eq(len(M.MUTATIONS), 33); assert M.maybe("Myt cl", ["Mythical"]) and not M.maybe("Prismatic", ["Mythical"])
+
+@test
+def appraise_label_on_real_pictures():
+    d = Path(os.environ.get("DEX_LABELS", "")); fs = {"real6/01_picked.png": ("chinook salmon", 1), "real7/01_picked.png": ("walleye", 1),
+         "f/1.png": ("snook", 0), "f/1s.png": ("snook", 0), "real/02_picked.png": ("red snap", 0), "real3/01_picked.png": ("trout", 0)}
+    if not os.environ.get("DEX_LABELS"): print("   (no real pictures given: skipped)"); return
+    from PIL import Image; from autofisch.mutations import find
+    for f, (name, tag) in fs.items():
+        im = np.asarray(Image.open(d / f).convert("RGB"))[:, :, ::-1]; h, w = im.shape[:2]; x0, y0, x1, y1 = A.label_box(None)
+        l = A.read_label(im[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)], h)
+        assert name in l.name and not l.hidden and bool(l.tags) == bool(tag), (f, l)
+        assert not tag or any(find(t, ["Prismatic"]) for t in l.tags), (f, l)
+
 # ------------------------------------------------------------------ 5. presets + app logic
 @test
 def presets_valid():

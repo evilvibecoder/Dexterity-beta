@@ -54,6 +54,7 @@ class AppConfig:
     fish_vel_weight: float = 0.65
     deadband: float = 0.008
     edge_snap_ratio: float = 0.45
+    reel_clicks: str = "smooth"            # "smooth" = as few clicks as needed, "spam" = quick clicks all the time
 
     # Anti-Perfect Catch: intentionally slip outside bar briefly once per catch
     avoid_perfect_catch: bool = False

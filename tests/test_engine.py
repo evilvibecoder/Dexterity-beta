@@ -496,6 +496,32 @@ def perfect_cast_meter():
 
 
 @test
+def quick_recast_without_perfect_cast():
+    """Perfect cast off: cast again as soon as the game allows it after a catch."""
+    out = []
+    for cooldown in (0.3, 0.9, 1.4):
+        s = quick(meter=True)
+        s.cooldown = cooldown
+        r = Rig(s, perfect_cast=False)
+        ends, gaps, last = [], [], ["idle"]
+
+        def hook(t):
+            if s.phase != last[0]:
+                if last[0] == "reel":
+                    ends.append(t)
+                if s.phase == "charge" and ends:
+                    gaps.append(t - ends[-1])
+                last[0] = s.phase
+        s.hooks.append(hook)
+        assert r.run(fish(11), vmax=200), (cooldown, r.tel)
+        eq((s.casts, r.tel.lost), (11, 0), f"casts, lost with cooldown {cooldown}")
+        settled = sum(gaps[-3:]) / 3
+        assert settled < cooldown + 0.35 and max(gaps) < 4.0, (cooldown, gaps)
+        out.append(f"{cooldown} -> {settled:.2f} s")
+    return ", ".join(out)
+
+
+@test
 def ignored_cast_is_repeated_soon():
     """The game ignores the first click after a catch: cast again, don't sit out the 20 s wait."""
     out = []

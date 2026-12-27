@@ -723,6 +723,42 @@ def close_running():
 
 # ================================================================ 9 appraise
 @test
+def mutation_picker():
+    app = mk(raw_ui=json.dumps({"theme": "Nord", "appraise": {"count": 3, "delay": .8, "appraise": [.5, .5], "wanted": ["Abyssal", "nonsense", 7]}}).encode())
+    n0 = len(ERRS); stub(app); B = fm.ctk.CTkButton; pump(app, .5); made = []
+    class Fake:
+        def __init__(s, *a, **k): s.done, s.count, s.running, s.last_seen = 0, a[3], False, "Hexed Cod"; made.append(k)
+        def start(s): pass
+        def stop(s): pass
+    real, fm.AutoAppraiser = fm.AutoAppraiser, Fake
+    try:
+        app.open_appraise(); w = app.appr_win; pump(app, .5)
+        def chip(n): return [x for x in walk(w) if isinstance(x, B) and x.cget("text").split("  ")[0] == n][0]
+        check("unknown names dropped", app.ui["appraise"]["wanted"] == ["Abyssal"], app.ui["appraise"])
+        check("all mutations shown", all(chip(n) for g in (fm.MUTATIONS, fm.EVENT_MUTATIONS, fm.ATTRIBUTES) for n, _ in g))
+        chip("Hexed").invoke(); chip("Abyssal").invoke(); chip("Shiny").invoke()
+        check("click = on / off", app.ui["appraise"]["wanted"] == ["Hexed", "Shiny"] and "2 picked" in texts(w), app.ui["appraise"])
+        check("colour shows it", chip("Hexed").cget("fg_color") == fm.C["accent"] != chip("Abyssal").cget("fg_color"))
+        [x for x in walk(w) if isinstance(x, B) and "Start appraising" in x.cget("text")][0].invoke(); pump(app, .5)
+        check("picks reach the appraiser", list(made[-1]["wanted"]) == ["Hexed", "Shiny"], made)
+        check("shows what it reads", any("Hexed Cod" in t for t in texts(w)), texts(w))
+        [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Clear"][-1].invoke()
+        check("clear", app.ui["appraise"]["wanted"] == [], app.ui["appraise"])
+    finally: fm.AutoAppraiser = real
+    check("no callback errors in the picker", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
+def spam_click_switch_and_solid_window():
+    app = mk(); n0 = len(ERRS); check("smooth by default", app.cfg.reel_clicks == "smooth")
+    app.set_spam(True); app.save(); check("spam saved", json.loads(fm.SETTINGS.read_text())["reel_clicks"] == "spam")
+    app.set_spam(False); check("back to smooth", app.cfg.reel_clicks == "smooth"); pump(app, .5)
+    seen = []; real = app.root.update; app.root.update = lambda: (seen.append(float(app.root.attributes("-alpha"))), real())
+    for _ in range(3): app.root.event_generate("<Map>"); pump(app, .2)      # brought back from the taskbar
+    del app.root.update
+    check("see-through while it is painted", seen == [0.0] * 3, seen); check("solid afterwards", float(app.root.attributes("-alpha")) == 1.0)
+    check("no callback errors on restore", len(ERRS) == n0, ERRS[n0:]); kill(app)
+
+@test
 def appraise():
     app = mk(); b = stub(app); n0 = len(ERRS); B = fm.ctk.CTkButton; clicks = []
     appr_mod.move_and_click = lambda x, y: clicks.append((x, y)); appr_mod.ensure_roblox_cast_ready = lambda r: True; appr_mod.is_roblox_foreground = lambda *a: True
