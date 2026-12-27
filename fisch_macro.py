@@ -44,6 +44,7 @@ import customtkinter as ctk
 
 from autofisch.config import AppConfig, RoiConfig
 from autofisch.engine import FischEngine
+from autofisch.fit import AutoScale, fits, valid as valid_fit
 from autofisch.angler import AutoAngler
 from autofisch.appraise import AutoAppraiser, to_rel
 from autofisch.mutations import ATTRIBUTES, EVENT_MUTATIONS, MUTATIONS
@@ -305,6 +306,9 @@ def clean_config(cfg, fallback=None):
         if k == "roi":
             continue
         d, v = getattr(base, k), getattr(cfg, k)
+        if k == "reel_fit":                      # auto scale's measurement: whole or not at all
+            setattr(cfg, k, list(v) if valid_fit(v) else [])
+            continue
         num = isinstance(v, (int, float)) and not isinstance(v, bool)
         if isinstance(d, bool) or isinstance(d, str):
             ok = type(v) is type(d)
@@ -360,12 +364,12 @@ def clean_ui(d):
         if k in d:
             d[k] = {a: b for a, b in d[k].items() if isinstance(b, str)}
     if "appraise" in d:
-        p = d["appraise"].get("appraise")
-        if p is not None and not (isinstance(p, list) and len(p) == 2
-                                  and all(isinstance(q, (int, float)) for q in p)):
-            del d["appraise"]["appraise"]
-        for k in ("confirm", "watch"):            # from older versions
-            d["appraise"].pop(k, None)
+        for k in ("appraise", "confirm"):
+            p = d["appraise"].get(k)
+            if p is not None and not (isinstance(p, list) and len(p) == 2
+                                      and all(isinstance(q, (int, float)) for q in p)):
+                del d["appraise"][k]
+        d["appraise"].pop("watch", None)          # from older versions
     keys = {}
     for name, _, _, usual in KEYBINDS:
         vk = d.get("keys", {}).get(name, usual)
@@ -712,9 +716,11 @@ class App:
         self.set_icon()
         self.root.attributes("-topmost", self.ui["topmost"])
 
+        self.refresh_preset()
         self.bot = self.make_bot()
         self.hotkeys = HotkeyPoller(self.key_codes()) if IS_WIN else None
         self._key_wait = None          # the keybind that waits for its new key
+        self.scaler = None                  # auto scale, while it looks for the reel
         self.appraiser = self.angler = None
         self._angler_on = False
         self.appr_win = None
@@ -793,6 +799,17 @@ class App:
         elif mode in OLD_SEARCH and str(names[mode]).strip().lower() == OLD_SEARCH[mode]:
             names[mode] = DEFAULT_EQUIP[mode]
         return names[mode]
+
+    def refresh_preset(self):
+        """Settings from an older version still hold that preset's old numbers."""
+        if not is_preset(self.cfg.detector_mode) or self.cfg.detector_mode not in PRESET_BY_MODE:
+            return
+        _lab, _eq, lure, ctl, _note = PRESET_BY_MODE[self.cfg.detector_mode]
+        self.cfg.expected_bar_width = bar_width_for(ctl)
+        wt, pre = wait_for_lure(lure), self.ui.get("preset_wait")
+        if wt and isinstance(pre, list) and len(pre) == 2 and pre[0] == self.cfg.wait_timeout_sec:
+            self.cfg.wait_timeout_sec = float(wt)        # the player's own wait stays
+            self.ui["preset_wait"] = [float(wt), pre[1]]
 
     def apply_equip_name(self, mode, name):
         """Store the rod for a preset (also in the original settings the engine reads)."""
@@ -1386,6 +1403,20 @@ class App:
                     self.run_setup_check).pack(fill="x", padx=14, pady=(6, 3))
         self.report_box = ctk.CTkFrame(f, fg_color="transparent", height=1)
         self.report_box.pack(fill="x", padx=14)
+        self.header(f, "AUTO SCALE")
+        ctk.CTkLabel(f, text=("Only if the macro doesn't react to your reel. Press the button, then hook a fish by hand with "
+                              "a normal rod and move the bar a little. It finds the reel and fits the macro to your screen."),
+                     text_color=C["muted"], font=F(11), justify="left", wraplength=600).pack(anchor="w", padx=14)
+        r = ctk.CTkFrame(f, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(6, 3))
+        self.scale_btn = self.button(r, "Auto scale", self.toggle_scale)
+        self.scale_btn.pack(side="left", fill="x", expand=True)
+        self.button(r, "Back to normal", self.reset_scale, width=130).pack(side="left", padx=(6, 0))
+        self.scale_lbl = ctk.CTkLabel(f, text=self.scale_text(), text_color=C["text"], font=F(12), anchor="w",
+                                      justify="left", wraplength=600)
+        self.scale_lbl.pack(fill="x", padx=14)
+        if self.scaler is not None:
+            self.scale_btn.configure(text="Stop auto scale")
         self.header(f, "RECOMMENDED GAME SETTINGS")
         ctk.CTkLabel(f, text=("\u2022 Roblox app (not the browser), any size from 1280x720 up\n"
                               "\u2022 Fisch menu: Camera Shake off, Performance Mode on\n"
@@ -1564,7 +1595,7 @@ class App:
                 self.toggle()
         elif name == "stop":
             self.stop()
-            for tool in (self.appraiser, self.angler):
+            for tool in (self.appraiser, self.angler, self.scaler):
                 if tool is not None:
                     tool.stop()
         elif name == "appraise":
@@ -1888,11 +1919,12 @@ class App:
         step("1", "Get your fish ready in Roblox",
              "Put the fish in your hotbar and hold it. Then open your bag and\n"
              "click the fish, so that you can see the Appraise button.")
-        step("2", "Show the macro where the Appraise button is",
+        step("2", "Show the macro where the buttons are",
              "Press Set, then move your mouse onto the button in Roblox.\n"
              "Don't click, just keep it there for 3 seconds. You only do this once.")
         status = {}
-        rows = (("appraise", "Appraise button", None),)
+        rows = (("appraise", "Appraise button", None),
+                ("confirm", "Yes / confirm button", "only if the game asks you to confirm"))
         for key, label, sub in rows:
             r = self.row(f, label, sub)
             st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
@@ -2007,7 +2039,7 @@ class App:
             self.save()
             ended[0] = ""
             self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
-                                           None, None,
+                                           tuple(cfg["confirm"]) if cfg.get("confirm") else None, None,
                                            cfg["count"], cfg["delay"],
                                            lambda m: self.root.after(0, lambda: self.log(m)), done,
                                            wanted=cfg["wanted"])
@@ -2036,6 +2068,66 @@ class App:
                      text_color=C["muted"], font=F(11), height=18).pack(anchor="w", padx=12)
         prog.pack(anchor="w", padx=12, pady=(0, 10))
         tick()
+
+    # ----------------------------------------------------------------- auto scale
+    def scale_text(self):
+        fit = self.cfg.reel_fit
+        if not fit:
+            return "Now: normal"
+        return f"Now: reel {100 * fit[4]:.0f}% wide, {100 * fit[5]:.0f}% high, for a {fit[0]:.0f}x{fit[1]:.0f} window"
+
+    def _scale_say(self, text):
+        try:
+            self.scale_lbl.configure(text=text)
+        except Exception:                        # the page was built anew
+            pass
+
+    def _scale_busy(self, on):
+        try:
+            self.scale_btn.configure(text="Stop auto scale" if on else "Auto scale")
+        except Exception:
+            pass
+
+    def toggle_scale(self):
+        """Watches the game for a reel the player fishes by hand; no clicks, no keys."""
+        if self.scaler is not None:
+            self.scaler.stop()
+            return
+        self.stop()
+        for tool in (self.appraiser, self.angler):
+            if tool is not None:
+                tool.stop()
+
+        def later(call, *a):
+            try:
+                self.root.after(0, lambda: call(*a))
+            except Exception:                    # the window was closed meanwhile
+                pass
+        self.scaler = me = AutoScale(find_roblox_client_rect,
+                                     lambda fit, text: later(self._scale_done, me, fit, text),
+                                     lambda text: later(self._scale_say, text))
+        self._scale_busy(True)
+        self.log("Auto scale: hook a fish by hand now")
+        me.start()
+
+    def _scale_done(self, scaler, fit, text):
+        if self.scaler is not scaler:
+            return
+        self.scaler = None
+        self._scale_busy(False)
+        if fit is not None:
+            self.cfg.reel_fit = [] if fit == [fit[0], fit[1], 0.0, 0.0, 1.0, 1.0] else fit
+            self.save()
+        self._scale_say(text)
+        self.log("Auto scale: " + text)
+
+    def reset_scale(self):
+        if self.scaler is not None:
+            self.scaler.stop()
+        self.cfg.reel_fit = []
+        self.save()
+        self._scale_say(self.scale_text())
+        self.log("Auto scale: back to normal")
 
     def run_setup_check(self):
         self.pages["Setup"]                          # the report goes on that page
@@ -2066,6 +2158,7 @@ class App:
         ui = {k: v for k, v in self.ui.items()
               if k in self.EXPORT_UI}
         data = {"dexterity": VERSION, "engine": asdict(self.cfg), "ui": ui}
+        data["engine"].pop("reel_fit", None)         # belongs to this screen
         try:
             Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
             self.log(f"Settings exported to {Path(path).name}")
@@ -2086,7 +2179,7 @@ class App:
             eng = data.get("engine") if isinstance(data.get("engine"), dict) else {}
             valid = AppConfig.__dataclass_fields__.keys()
             for k, v in eng.items():
-                if k in valid and k not in ("roi", "tutorial_seen"):
+                if k in valid and k not in ("roi", "tutorial_seen", "reel_fit"):
                     cur = getattr(self.cfg, k)
                     if cur is None or isinstance(v, type(cur)) or (isinstance(cur, float) and isinstance(v, int)):
                         setattr(self.cfg, k, v)
@@ -2344,7 +2437,7 @@ class App:
             return
         self.save()
         self.stop()                    # preview, an old countdown or an old equip
-        for tool in (self.appraiser, self.angler):
+        for tool in (self.appraiser, self.angler, self.scaler):
             if tool is not None:
                 tool.stop()
         self.starting = 3
@@ -3054,7 +3147,7 @@ class App:
 
     def close(self):
         try:
-            for tool in (self.appraiser, self.angler):
+            for tool in (self.appraiser, self.angler, self.scaler):
                 if tool is not None:
                     tool.stop()
             if self._equip_eng is not None:

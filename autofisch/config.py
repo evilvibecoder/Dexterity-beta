@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -89,6 +89,7 @@ class AppConfig:
     timed_item_every_min: float = 15.0
     expected_bar_width: float = 0.0        # from the rod preset (0 = unknown)
     lower_graphics: bool = False           # Shift+F10 a few times when starting
+    reel_fit: list = field(default_factory=list)    # auto scale: see fit.py (empty = the usual place)
     zoom_in_start: bool = False            # scroll the camera in when starting
 
     # First-run onboarding tutorial popup (shown once until skipped/completed)

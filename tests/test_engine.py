@@ -76,6 +76,15 @@ def _soak(seed):
 
 
 @test
+def preset_bar_size_changed_by_an_enchant():
+    """The preset says 35 %, the enchanted rod has 60 %: still reeled."""
+    s = quick(bar_w=0.60)
+    r = Rig(s, expected_bar_width=0.35, detector_mode="rod:trident")
+    assert r.run(fish(3), vmax=120), f"stuck: {r.tel}"
+    eq((r.tel.catches, s.fled), (s.won, 0), "caught, lost")
+
+
+@test
 def soak_a():
     return _soak(1)
 

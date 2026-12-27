@@ -596,7 +596,7 @@ def presets_valid():
         hits = [o for o in FM.ROD_PROFILES if name in o.lower()]
         eq(hits, [lab], "equip search is ambiguous")
         assert R.wait_for_lure(lure) is None or 8 <= R.wait_for_lure(lure) <= 45
-        assert ctl is None or .3 <= R.bar_width_for(ctl) <= .6
+        assert ctl is None or .3 <= R.bar_width_for(ctl) <= .7
     eq([R.wait_for_lure(x) for x in (None, 0, 100, 1000, -50)], [None, 45, 26, 10, 45])
     eq([R.bar_width_for(x) for x in (None, 0, 5, -5)], [0.0, .30, .95, .05])
     assert not R.is_preset(None) and not R.is_preset("auto")
@@ -624,10 +624,17 @@ def set_rod_every_profile():
 
 @test
 def set_rod_doesnt_leave_slow_rod_wait_behind():
-    a = app(); a.set_rod("Aurora Rod"); eq(a.cfg.wait_timeout_sec, 42.0)
-    a.set_rod("Voyager Rod"); eq(a.cfg.wait_timeout_sec, 20.0, "bite wait after Aurora -> Voyager")
+    a = app(); a.set_rod("Aurora Rod"); eq(a.cfg.wait_timeout_sec, 34.0)
+    a.set_rod("Voyager Rod"); eq(a.cfg.wait_timeout_sec, 30.0, "bite wait after Aurora -> Voyager")
     a.set_rod("Aurora Rod"); a.set_rod("Auto / any rod (recommended)"); eq(a.cfg.wait_timeout_sec, 20.0, "after Aurora -> Auto")
-    a.cfg.wait_timeout_sec = 33.0; a.set_rod("Voyager Rod"); eq(a.cfg.wait_timeout_sec, 33.0, "the player's own wait is kept")
+    a.cfg.wait_timeout_sec = 33.0; a.set_rod("Pinion's Aria (beta)"); eq(a.cfg.wait_timeout_sec, 33.0, "the player's own wait is kept")
+
+@test
+def old_preset_numbers_are_brought_up_to_date():
+    a = app(); a.set_rod("Zeus Rod"); new = a.cfg.expected_bar_width, a.cfg.wait_timeout_sec
+    a.cfg.expected_bar_width, a.cfg.wait_timeout_sec, a.ui["preset_wait"] = .35, 30.0, [30.0, 20.0]
+    a.refresh_preset(); eq((a.cfg.expected_bar_width, a.cfg.wait_timeout_sec), new); eq(a.ui["preset_wait"], [new[1], 20.0])
+    a.cfg.wait_timeout_sec = 12.0; a.refresh_preset(); eq(a.cfg.wait_timeout_sec, 12.0, "the player's own wait is kept")
 
 @test
 def f7_stops_special_rod_equip():

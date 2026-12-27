@@ -34,8 +34,13 @@ from .halibut import HalibutVision, read_progress
 from .harpoon import HarpoonAim
 from .lemon import LemonSqueeze, LemonVision
 from .lullaby import BeatSteer, LullabyVision
+from .oppressor import OPP_MODE, Parry
+from .skins import SKINS, SkinVision
+from .fit import reel_rect
+from .stellar import STELLAR_MODE, StellarVision, ZodiacWheel
 from .state_machine import BotState, BotTelemetry
 from .vision import ReelVision
+from .waraxe import WAR_MODE, TwinReel
 from .castmeter import CastMeter
 from .steady import SteadyReel
 from .hotbar import band_region, equipped_slot
@@ -49,6 +54,7 @@ from .win32_utils import (
     ensure_roblox_cast_ready,
     find_roblox_client_rect,
     find_roblox_hwnd,
+    get_cursor_pos,
     is_roblox_foreground,
     lower_roblox_graphics,
     zoom_camera_in,
@@ -56,6 +62,9 @@ from .win32_utils import (
     mouse_down,
     mouse_up,
     move_and_click,
+    move_cursor,
+    right_down,
+    right_up,
 )
 
 try:
@@ -104,6 +113,7 @@ class FischEngine:
     """Same public surface as autofisch.state_machine.FishingBot."""
 
     CONFIRM_FRAMES = 4          # same track, same bar size, 4 frames in a row (no fake bites)
+    ODD_FRAMES = 20         # ~0.45 s: another bar size than the preset says, but steady
     LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
     NO_CAST_RETRY = 2.5          # s without meter, prompt or minigame = the game ignored the cast
     NO_CAST_PLAIN = 5.0          # the same without perfect cast, where the meter is easily missed
@@ -120,6 +130,7 @@ class FischEngine:
         self._stale: Optional[threading.Thread] = None     # thread that outlived stop()
         self._stop = threading.Event()
         self._mouse_is_down = False
+        self._right_is_down = False
         self._nav_active = False
         self._debug_saved = 0
         self._wait_saved = 0
@@ -202,6 +213,32 @@ class FischEngine:
             mouse_up()
             self._mouse_is_down = False
 
+    def _hold_right(self, on: bool, again: bool = False) -> None:
+        """Right mouse button: Bellona's Waraxe steers its second reel with it."""
+        if again and on == self._right_is_down:         # Roblox may have swallowed the last one
+            if on:
+                right_up()
+            else:
+                right_down()
+            time.sleep(0.010)
+            self._right_is_down = not on
+        if on and not self._right_is_down:
+            right_down()
+        elif not on and self._right_is_down:
+            right_up()
+        self._right_is_down = on
+
+    def _click_sign(self, rect, x: int, y: int) -> None:
+        """Stellarwave: one click on a zodiac sign, then the cursor goes back off the reel."""
+        rx, ry, rw, rh = rect
+        self._hold(False)
+        cx, cy = get_cursor_pos()                       # a safe spot, picked when the reel came up
+        if not (0.22 * rw <= cx - rx <= 0.78 * rw and 0.16 * rh <= cy - ry <= 0.60 * rh):
+            cx, cy = rx + rw // 2, ry + int(0.36 * rh)
+        move_and_click(x, y)
+        time.sleep(0.008)
+        move_cursor(cx, cy)
+
     def _reclick(self, hold: bool) -> None:
         """Re-send a press/release that Roblox may have swallowed."""
         if hold:
@@ -219,9 +256,11 @@ class FischEngine:
         try:
             if self._mouse_is_down:
                 mouse_up()
+            if self._right_is_down:
+                right_up()
         except Exception:
             pass
-        self._mouse_is_down = False
+        self._mouse_is_down = self._right_is_down = False
         # only while Roblox is in front: elsewhere the key would be typed into another app and
         # Roblox would stay in UI navigation (kept in _nav_active, so the next start knows)
         if self._nav_active and is_roblox_foreground():
@@ -385,17 +424,23 @@ class FischEngine:
         pinion = cfg.detector_mode == "pinion"
         lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
         vision = PinionVision() if pinion else self._new_vision()
+        skinned = cfg.detector_mode in SKINS              # Fallen Divinity, Black Fairy: see skins.py
+        parry = Parry() if cfg.detector_mode == OPP_MODE else None      # The Oppressor's balls: oppressor.py
+        parry_t = 0.0                           # special key (right button) down since
         squeeze = LemonSqueeze()
         lull = cfg.detector_mode == "lullaby"             # metronome: see lullaby.py
         beat = BeatSteer()
+        stellar = cfg.detector_mode == STELLAR_MODE       # Zodiac Wheel: see stellar.py
+        wheel = ZodiacWheel()
+        twin = TwinReel(cfg) if cfg.detector_mode == WAR_MODE else None     # two reels at once: waraxe.py
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
-        vision_loose = None if pinion or lemon or lull else ReelVision(require_dark=False)
+        vision_loose = None if pinion or lemon or lull or stellar else ReelVision(require_dark=False)
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
-        vision_relock = None if pinion or lull else self._new_vision()
+        vision_relock = None if pinion or lull or stellar else self._new_vision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
-        steady = None if pinion or lemon or lull else SteadyReel()     # (Lemonade's bar keeps changing size)
+        steady = None if pinion or lemon or lull or stellar else SteadyReel()     # (Lemonade's bar keeps changing size)
         proven_t = 0.0                          # when ReelVision last proved the reel itself
         loose_hits = 0
         session_t0 = time.perf_counter()
@@ -436,6 +481,7 @@ class FischEngine:
         no_meter, line_out, cast_retries = False, False, 0
         quick = QuickRecast()               # without perfect cast
         confirm_key = None
+        odd_n, odd_at = 0, None             # frames in a row with a bar size this rod shouldn't have
         equip_check_t = 0.0
         need_equip = False
         equipped_once = False
@@ -489,6 +535,7 @@ class FischEngine:
                     if paused_t is None:
                         paused_t = now
                         self._hold(False)
+                        self._hold_right(False)
                     self._set(message="Paused - click back into Roblox to continue", roblox_found=True)
                     if not self._sleep(0.2):
                         break
@@ -594,6 +641,35 @@ class FischEngine:
                     shake_pts = []
                 continue
 
+            fx, fy, fw, fh = rect
+            rx, ry, rw, rh = reel_rect(rect, cfg.reel_fit)      # from here on: the reel's own window
+            # ------------------------------------------------ two reels at once (Bellona's Waraxe)
+            if twin is not None and state == BotState.WAITING:
+                try:
+                    tx, ty, tw, th = twin.region(rw, rh)
+                    both = twin.find(self._grab(sct, rx + tx, ry + ty, tw, th), rw, rh, tx)
+                except Exception:
+                    both = False                      # the capture below reports it
+                if both:
+                    self._exit_nav()
+                    ensure_roblox_cast_ready(rect)
+                    won, lost = self._twin_reel(sct, rect, twin, frame_budget)
+                    twin.reset()
+                    dry_casts = cast_retries = 0
+                    with self._lock:
+                        self._telemetry.catches += won
+                        self._telemetry.lost += lost
+                        catches = self._telemetry.catches
+                    said = {0: "Fish got away", 1: "Caught!", 2: "Caught both!"}[min(2, won)]
+                    self._set(holding_mouse=False, detection=DetectionResult(), message=said)
+                    if cfg.max_catches and catches - catches0 >= cfg.max_catches:
+                        self._set(message=f"Done - {catches - catches0} catches")
+                        break
+                    recast_msg = said + " Recasting..."
+                    state, state_t = BotState.RECAST_DELAY, time.perf_counter()
+                    vision.reset()
+                    continue
+
             # ------------------------------------------------ capture + vision
             seen_notes = []
             tall, tall_y = None, 0         # one capture that also holds the rows above the reel
@@ -628,7 +704,7 @@ class FischEngine:
                         elif b0 > 0:
                             seen_notes = None              # no fresh look this frame
                 else:
-                    sx, sy, sw, sh = ReelVision.search_region(rw, rh)
+                    sx, sy, sw, sh = vision.search_region(rw, rh)
                     band = vision.lock_band(rh) if state == BotState.REELING else None
                     if band is not None and band[1] - band[0] < sh:
                         b0, b1 = band[0], min(sh, band[1])
@@ -669,6 +745,8 @@ class FischEngine:
                             and vision_relock is not None:
                         img3 = self._grab(sct, rx + sx, ry + sy, sw, sh)
                         vision_relock.reset()
+                        if skinned:
+                            vision_relock.widths = list(vision.widths)
                         if halibut:
                             vision_relock.width = vision.width
                             vision_relock.framed_seen = vision.framed_seen
@@ -719,7 +797,9 @@ class FischEngine:
             if vr.present:
                 if pinion:
                     p = self._read_progress(img, vr, 1.25)
-                elif lull:
+                elif lull or stellar:
+                    p = vision.progress
+                elif skinned and vision.own:
                     p = vision.progress
                 elif getattr(vision, "own", False):
                     p = read_progress(img, vr)
@@ -730,6 +810,9 @@ class FischEngine:
                 if p is not None:
                     progress = p
                     prog_hist.append((now, p))
+
+            if stellar and vr.present:                # from the first sign on: their order counts
+                wheel.look(img, vr, rw, rh, sx, now)
 
             # ------------------------------------------------ PREVIEW
             if state == BotState.PREVIEW:
@@ -745,7 +828,16 @@ class FischEngine:
                 # the minigame must be seen in a row, at the same place (no ghosts)
                 bw = float(det.bar_width or 0.0) if vr.present else 0.0
                 exp_w = float(getattr(cfg, "expected_bar_width", 0.0) or 0.0)
-                if vr.present and exp_w > 0 and abs(bw - exp_w) > 0.15:
+                off = vr.present and exp_w > 0 and abs(bw - exp_w) > 0.15
+                if off:
+                    # enchants change the bar size too: scenery doesn't keep it up for this long
+                    at = (vr.track_rows[0], vr.track_cols[0], vr.track_cols[1], bw)
+                    same = odd_at is not None and max(abs(a - b) for a, b in zip(at[:3], odd_at[:3])) <= 4 \
+                        and abs(bw - odd_at[3]) <= 0.03
+                    odd_n, odd_at = (odd_n + 1 if same else 1), at
+                else:
+                    odd_n, odd_at = (0, None) if vr.present else (max(0, odd_n - 1), odd_at)
+                if off and odd_n < self.ODD_FRAMES:
                     vr.present = False                    # not this rod's bar size: scenery
                     vr.reason = f"bar {bw:.2f} wide, rod's is {exp_w:.2f}"
                 if vr.present and (confirm == 0 or (confirm_key is not None and
@@ -780,6 +872,8 @@ class FischEngine:
                     harpoon.reset()
                     squeeze.reset()
                     beat.reset()
+                    if parry is not None:
+                        parry.reset()
                     dry_casts = 0
                     cast_retries = 0
                     loose_hits = 0
@@ -805,11 +899,11 @@ class FischEngine:
                     last_shake_tap = self._nav_step(now, state_t, last_shake_tap)
                 elif mode == "click" and now - last_shake_tap >= max(0.18, cfg.shake_interval_sec):
                     try:
-                        pos = detect_shake_button(self._grab(sct, rx, ry, rw, rh))
+                        pos = detect_shake_button(self._grab(sct, fx, fy, fw, fh))
                     except Exception:                 # one failed capture must not end the macro
                         pos = None
                     if pos is not None:
-                        move_and_click(rx + pos[0], ry + pos[1])
+                        move_and_click(fx + pos[0], fy + pos[1])
                         line_out = True
                         shake_last_t = now
                         if shake_seen_t is None:
@@ -820,7 +914,7 @@ class FischEngine:
                 if mode in ("enter", "navigation") and now - shake_check_t >= (0.5 if low else 0.3):
                     shake_check_t = now
                     try:
-                        full = self._grab(sct, rx, ry, rw, rh)
+                        full = self._grab(sct, fx, fy, fw, fh)
                         pos = detect_shake_button(full)
                         if pos is not None:
                             line_out = True
@@ -829,11 +923,11 @@ class FischEngine:
                             ys = [q[1] for q in shake_pts]
                             # real SHAKE prompts jump around; a look-alike in the scene stays put
                             spread = max(max(xs) - min(xs), max(ys) - min(ys))
-                            if len(shake_pts) >= 3 and spread >= 0.03 * rw:
+                            if len(shake_pts) >= 3 and spread >= 0.03 * fw:
                                 shake_last_t = now
                                 if shake_seen_t is None:
                                     shake_seen_t = now
-                            elif shake_seen_t is not None and spread >= 0.03 * rw:
+                            elif shake_seen_t is not None and spread >= 0.03 * fw:
                                 shake_last_t = now
                     except Exception:
                         pass
@@ -873,6 +967,8 @@ class FischEngine:
 
             # ------------------------------------------------ REELING
             if state == BotState.REELING:
+                if self._right_is_down and time.perf_counter() - parry_t > 0.03:
+                    self._hold_right(False)
                 if vr.present:
                     last_seen = now
                 gone = now - last_seen
@@ -883,6 +979,7 @@ class FischEngine:
                     lost_after = 0.25                 # full bar and gone: caught, on to the next cast
                 if gone >= lost_after or now - reel_start > self.MAX_REEL:
                     self._hold(False)
+                    self._hold_right(False)
                     dur = last_seen - reel_start
                     recent = [pp for tt, pp in prog_hist if tt >= last_seen - 1.0]
                     best_p = max(recent) if recent else progress
@@ -960,8 +1057,27 @@ class FischEngine:
                                                    fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,
                                                    bar_center=det.bar_center, bar_width=det.bar_width,
                                                    fish_confidence=det.fish_confidence)
+                    if parry is not None and vision.own:
+                        parry.look(img, vr, sx, img_oy, rw, rh, now)
+                        if parry.press(time.perf_counter()):
+                            self._hold_right(True)        # a tap: let go a few frames later
+                            parry_t = time.perf_counter()
+                        if vr.present and det.fish_x is not None and det.bar_center is not None:
+                            tgt = parry.target(det.fish_x, det.bar_center, det.bar_width or 0.3, now)
+                            if tgt is not None:
+                                cdet = DetectionResult(active=True, fish_detected=True, bar_detected=True,
+                                                       fish_x=tgt, bar_left=det.bar_left, bar_right=det.bar_right,
+                                                       bar_center=det.bar_center, bar_width=det.bar_width,
+                                                       fish_confidence=det.fish_confidence)
                     # how late is this frame? (capture + processing + half a loop), minus
                     # what a fast PC has anyway -> the controller leads by the difference
+                    if stellar and vr.present and (progress is None or progress < 0.95):
+                        spot = wheel.next_click(now)
+                        if spot is not None:
+                            self._click_sign(rect, rx + spot[0], ry + spot[1])
+                            wheel.clicked(now)
+                            bar_hist.clear()
+                            last_reclick = time.perf_counter()
                     proc = time.perf_counter() - loop_t
                     proc_ema = 0.85 * proc_ema + 0.15 * proc
                     if last_loop_t is not None:
@@ -1024,6 +1140,71 @@ class FischEngine:
                           message=f"Reeling on the beat: {beat.hits} hit, {beat.misses} missed" if lull else "Reeling")
                 self._pace(loop_t, frame_budget)
                 continue
+
+    # ---------------------------------------------------------------- Bellona's Waraxe
+    def _twin_reel(self, sct, rect, twin: TwinReel, budget: float) -> Tuple[int, int]:
+        """Both reels to the end: left button for the left one, right button for the right one.
+        Returns (caught, got away)."""
+        cfg = self.config
+        rx, ry, rw, rh = reel_rect(rect, cfg.reel_fit)
+        t0 = rect_t = last = time.perf_counter()
+        frames, fps, fps_t, lag, away, err_t = 0, 0.0, t0, 0.0, 0.0, None
+        try:
+            while not self._stop.is_set():
+                loop_t = time.perf_counter()
+                now = loop_t - away                       # time spent in another window doesn't count
+                if loop_t - rect_t > 0.5:
+                    rect_t, r = loop_t, find_roblox_client_rect()
+                    r = r and reel_rect(r, cfg.reel_fit)
+                    if r is None or r[2:] != (rw, rh):
+                        break                             # closed or resized: start over
+                    rx, ry = r[:2]
+                if getattr(cfg, "pause_when_unfocused", False) and not is_roblox_foreground():
+                    self._hold(False)
+                    self._hold_right(False)
+                    self._set(message="Paused - click back into Roblox to continue")
+                    if not self._sleep(0.2):
+                        break
+                    away += time.perf_counter() - loop_t
+                    continue
+                x, y, w, h = twin.region(rw, rh)
+                b0, b1 = twin.band(rh) or (0, h)
+                try:
+                    left, right = twin.update(
+                        self._grab(sct, rx + x, ry + y + b0, w, b1 - b0), b0, rw, rh, x, now, lag,
+                        lambda: self._grab(sct, rx + x, ry + y, w, h))
+                    err_t = None
+                except Exception:
+                    err_t = err_t or loop_t
+                    if loop_t - err_t > 0.15:             # blind: never keep the buttons held
+                        self._hold(False)
+                        self._hold_right(False)
+                    if loop_t - err_t > 5.0 or not self._sleep(0.05):
+                        break
+                    continue
+                if twin.gone(now):
+                    break
+                if 0 in twin.reclicks and left == self._mouse_is_down:
+                    self._reclick(left)
+                self._hold(left)
+                self._hold_right(right, 1 in twin.reclicks)
+                took = time.perf_counter() - loop_t
+                lag = 0.85 * lag + 0.15 * max(0.0, min(0.13, 1.8 * (took + 0.5 * min(0.2, loop_t - last)) - 0.022))
+                last = loop_t
+                frames += 1
+                if loop_t - fps_t >= 0.5:
+                    fps, frames, fps_t = frames / (loop_t - fps_t), 0, loop_t
+                k = 0 if twin.present[0] or not twin.present[1] else 1
+                self._set(state=BotState.REELING, fps=fps, roblox_found=True, detection=twin.sides[k],
+                          holding_mouse=self._mouse_is_down or self._right_is_down, progress=twin.progress[k],
+                          reel_time=now - t0, vision_reason="", message="Reeling two fish" if all(twin.present)
+                          else "Reeling")
+                self._pace(loop_t, budget)
+        finally:
+            self._hold(False)
+            self._hold_right(False)
+        got = twin.results()
+        return sum(got), len(got) - sum(got)
 
     # ---------------------------------------------------------------- auto equip
     # Equipment Bag layout (client fractions, measured on the live game)
@@ -1249,16 +1430,28 @@ class FischEngine:
         mode = self.config.detector_mode
         return LemonVision() if mode == LEMON_MODE else LullabyVision() if mode == "lullaby" \
             else HalibutVision() if mode == "halibut_harpoon" \
+            else SkinVision(mode) if mode in SKINS \
+            else StellarVision() if mode == STELLAR_MODE \
             else ReelVision()
 
     def _reel_showing(self, sct, rect) -> bool:
         """The reel minigame is on screen right now (two looks, same place)."""
-        rx, ry, rw, rh = rect
-        sx, sy, sw, sh = ReelVision.search_region(rw, rh)
+        rx, ry, rw, rh = reel_rect(rect, self.config.reel_fit)
         seen = []
         try:
+            if self.config.detector_mode == WAR_MODE:
+                twin = TwinReel(self.config)
+                tx, ty, tw, th = twin.region(rw, rh)
+                for _ in range(twin.CONFIRM):
+                    if twin.find(self._grab(sct, rx + tx, ry + ty, tw, th), rw, rh, tx):
+                        return True
+                    if not twin.seen:
+                        break
+            vision = self._new_vision()
+            sx, sy, sw, sh = vision.search_region(rw, rh)
             for _ in range(2):
-                vr = self._new_vision().analyze(
+                vision.reset()
+                vr = vision.analyze(
                     self._grab(sct, rx + sx, ry + sy, sw, sh), rw, rh, sx)
                 if not vr.present:
                     return False

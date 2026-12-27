@@ -13,8 +13,10 @@ really differs per rod:
 Stats/passives: Fisch wiki (fischipedia.org) and public rod lists, Dec 2026. Game updates can
 change them. Rods whose minigame is a different game altogether (Pinion's notes, Halibut's
 harpoons, Lullaby's metronome, Astraeus, Olympian, Masterline, Glorp) keep their own profiles
-in fisch_macro.ROD_PROFILES. Not supported: Tranquility Rod (4-lane rhythm game), Bellona's
-Waraxe (two minigames at once), Requiem (extra clicks delete the fish).
+in fisch_macro.ROD_PROFILES. Rods here with a reel of their own: Lemonade Serenade (lemon.py),
+Fallen Divinity and Black Fairy (skins.py), Bellona's Waraxe (waraxe.py), Stellarwave Melody
+(stellar.py), Oppressor (oppressor.py). Not supported: Tranquility Rod (4-lane rhythm game), Requiem (extra clicks delete the
+fish).
 """
 from __future__ import annotations
 
@@ -25,51 +27,57 @@ RodPreset = Tuple[str, str, Optional[int], Optional[float], str]
 
 ROD_PRESETS: Dict[str, RodPreset] = {
     # ---- level / endgame rods (normal minigame, big stats)
-    "Seraphic Rod": ("rod:seraphic", "seraphic", 95, 0.25,
+    "Seraphic Rod": ("rod:seraphic", "seraphic", 100, 0.25,
                      "Divine Judgement beam fills progress: keeps reeling through the flash"),
     "Ethereal Prism Rod": ("rod:ethereal_prism", "ethereal prism", 95, 0.25, "wide bar"),
     "Fallen Divinity": ("rod:fallen_divinity", "fallen divinity", 111, None,
-                        "Angel: feathers fall across the bar. Devil: fish freezes now and then. Both are ignored"),
+                        "reads the angel and the devil reel (and the plain one)"),
     "Rod of the Forgotten Fang": ("rod:forgotten_fang", "rod of the forgotten fang", 80, 0.22, ""),
-    "Heaven's Rod": ("rod:heavens", "heaven", 30, 0.20, "slow lure: waits longer for bites"),
+    "Heaven's Rod": ("rod:heavens", "heaven", 65, 0.20, ""),
     "Rod of the Eternal King": ("rod:eternal_king", "rod of the eternal king", 50, 0.175, ""),
-    "No-Life Rod": ("rod:no_life", "no-life", 90, 0.23, "stuns the fish now and then"),
-    "Poseidon Rod": ("rod:poseidon", "poseidon rod", 50, 0.20, ""),
-    "Zeus Rod": ("rod:zeus", "zeus", 70, 0.05, "narrow bar"),
+    "No-Life Rod": ("rod:no_life", "no-life", 100, 0.28, "stuns the fish now and then"),
+    "Poseidon Rod": ("rod:poseidon", "poseidon rod", 75, 0.20, ""),
+    "Zeus Rod": ("rod:zeus", "zeus", 85, 0.13, ""),
     "Kraken Rod": ("rod:kraken", "kraken", 60, 0.20, ""),
-    "Rod of the Depths": ("rod:depths", "rod of the depths", 65, 0.15, ""),
+    "Rod of the Depths": ("rod:depths", "rod of the depths", 75, 0.15, ""),
     "Evil Pitchfork": ("rod:evil_pitchfork", "evil pitchfork", 150, None,
                        "dark red track; slashes stun the fish. Narrow bar without Control enchants"),
     "Exalted Rod": ("rod:exalted", "exalted", 55, 0.15, ""),
     "Tempest Rod": ("rod:tempest", "tempest", 90, 0.15, ""),
     "Celestial Rod": ("rod:celestial", "celestial", 50, 0.21, ""),
-    "Trident Rod": ("rod:trident", "trident", 25, 0.05, "stuns the fish; slow lure"),
+    "Trident Rod": ("rod:trident", "trident", 35, 0.05, "stuns the fish now and then"),
     "Auric Rod": ("rod:auric", "auric", 45, 0.05, "narrow bar"),
-    "Aurora Rod": ("rod:aurora", "aurora", 10, 0.06, "very slow lure: waits longer for bites"),
-    "Precision Rod": ("rod:precision", "precision", 20, None, ""),
-    "Voyager Rod": ("rod:voyager", "voyager", None, None,
+    "Aurora Rod": ("rod:aurora", "aurora", 45, 0.06, "narrow bar"),
+    "Precision Rod": ("rod:precision", "precision", 65, 0.05, "bar is quicker while the fish is off it"),
+    "Voyager Rod": ("rod:voyager", "voyager", 70, 0.08,
                     "orbital cannon flash: keeps reeling through it"),
-    "Black Fairy Rod": ("rod:black_fairy", "black fairy", None, None, "Soul Judgment stuns the fish"),
-    "Omniscient Spinecaster": ("rod:spinecaster", "spinecaster", None, None, ""),
-    "Fabulous Rod": ("rod:fabulous", "fabulous", None, None, ""),
+    "Black Fairy Rod": ("rod:black_fairy", "black fairy", 188, None, "reads its guitar reel; Soul Judgment stuns the fish"),
+    "Omniscient Spinecaster": ("rod:spinecaster", "spinecaster", 120, 0.05, "the crow pulls the fish into the bar"),
+    "Fabulous Rod": ("rod:fabulous", "fabulous", 100, None, "bar grows after every third slash: follows any width"),
     # ---- rods that add something to the normal minigame (handled by the Auto engine)
     "Lemonade Serenade": ("rod:lemonade_serenade", "lemonade", 100, None,
                           "own lemon reel: follows the squeezed bar, holds for lemons when the fish stays covered"),
-    "Ancient Idol Rod": ("rod:ancient_idol", "ancient idol", None, None,
+    "Bellona's Waraxe": ("rod:bellonas_waraxe", "bellona's waraxe", 65, 0.20,
+                         "two fish at once: left button for the left one, right button for the right one"),
+    "Stellarwave Melody": ("rod:stellarwave_melody", "stellarwave melody", 88, None,
+                           "clicks the zodiac signs in order while it keeps the fish covered"),
+    "Oppressor": ("rod:oppressor", "oppressor", 300, 0.10,
+                  "covers the landing spot and parries with a right click"),
+    "Ancient Idol Rod": ("rod:ancient_idol", "ancient idol", 80, None,
                          "Idol's Judgement / Petrification bar above the track: ignored, keeps reeling"),
-    "Dreambreaker": ("rod:dreambreaker", "dreambreaker", None, None,
-                     "screen dims and controls flip after 20%: detects the flip and follows it"),
-    "Apollo's Sunshot": ("rod:apollo", "apollo", None, None, "charge meter above the bar: ignored"),
-    "Cupid's Bow": ("rod:cupid", "cupid", None, None, "charge meter above the bar: ignored"),
-    "Poseidon's Lance": ("rod:poseidon_lance", "poseidon's lance", None, None,
+    "Dreambreaker": ("rod:dreambreaker", "dreambreaker", 120, 0.23,
+                     "screen dims and controls flip after 40%: detects the flip and follows it"),
+    "Apollo's Sunshot": ("rod:apollo", "apollo", 80, 0.10, "charge meter above the bar: ignored"),
+    "Cupid's Bow": ("rod:cupid", "cupid", 120, None, "charge meter above the bar: ignored"),
+    "Poseidon's Lance": ("rod:poseidon_lance", "poseidon's lance", 85, 0.00,
                          "impales/stuns the fish, waves add progress"),
-    "Titanium Rod": ("rod:titanium", "titanium", None, None, "stuns the fish on the bar"),
-    "Tidemourner": ("rod:tidemourner", "tidemourner", None, None, "hammer stuns the fish"),
-    "Igneous Rupturer": ("rod:igneous", "igneous", None, None, "rocks during the reel: ignored"),
-    "Merlin's Staff": ("rod:merlin", "merlin", None, None, "control drops while on the fish"),
-    "Luminescent Oath": ("rod:luminescent_oath", "luminescent oath", None, None,
+    "Titanium Rod": ("rod:titanium", "titanium", 100, 0.30, "stuns the fish on the bar"),
+    "Tidemourner": ("rod:tidemourner", "tidemourner", 50, 0.40, "hammer stuns the fish"),
+    "Igneous Rupturer": ("rod:igneous", "igneous", 60, 0.30, "rocks during the reel: ignored"),
+    "Merlin's Staff": ("rod:merlin", "merlin", 80, None, "control drops while on the fish"),
+    "Luminescent Oath": ("rod:luminescent_oath", "luminescent oath", 85, None,
                          "bar shrinks on perfect catches: follows any width"),
-    "Ruinous Oath": ("rod:ruinous_oath", "ruinous oath", None, None,
+    "Ruinous Oath": ("rod:ruinous_oath", "ruinous oath", 95, None,
                      "bar shrinks on perfect catches: follows any width"),
 }
 

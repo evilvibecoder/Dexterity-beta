@@ -45,6 +45,8 @@ INPUT_KEYBOARD = 1
 MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 
@@ -322,6 +324,16 @@ def mouse_down() -> None:
 
 def mouse_up() -> None:
     _send_mouse(MOUSEEVENTF_LEFTUP)
+
+
+def right_down() -> None:
+    _send_mouse(MOUSEEVENTF_MOVE, 1, 0)
+    _send_mouse(MOUSEEVENTF_MOVE, -1, 0)
+    _send_mouse(MOUSEEVENTF_RIGHTDOWN)
+
+
+def right_up() -> None:
+    _send_mouse(MOUSEEVENTF_RIGHTUP)
 
 
 def is_lmb_physically_down() -> bool:

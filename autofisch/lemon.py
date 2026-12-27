@@ -20,7 +20,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from .vision import (Pill, ReelVision, TRACK_H_PER_PILL, TRACK_W_PER_PILL, VisionResult, PILL_CY_MAX,
+from .vision import (Pill, ReelVision, TRACK_H_PER_PILL, TRACK_W_PER_PILL, track_ratios, VisionResult, PILL_CY_MAX,
                      PILL_CY_MIN, PILL_W_MAX, _best_segment, _column_profile, _refine_edge, find_pills)
 
 MARK_RGB = (67, 73, 91)         # the marker's usual colour (only a second way to find it)
@@ -39,11 +39,14 @@ class LemonVision(ReelVision):
         self._color: Optional[np.ndarray] = None
         self._pw = 0
         self._hidden = 0
+        self._ratios = (TRACK_W_PER_PILL,)            # track width / marker height, likeliest first
 
     def analyze(self, img: np.ndarray, client_w: int, client_h: int,
                 region_x: int, row_off: int = 0) -> VisionResult:
         center = client_w / 2.0 - region_x
         self._client_h = client_h
+        if self._lock_rows is None:
+            self._ratios = sorted(track_ratios(client_w, client_h), reverse=True)     # a wider one can only be real
         self._region_y = int(client_h * 0.66) + row_off
         self._row_off = row_off
         last = VisionResult(reason="no fish marker")
@@ -131,11 +134,19 @@ class LemonVision(ReelVision):
 
     # ---------------------------------------------------------------- track + bar
     def _read(self, img: np.ndarray, pill: Pill, center: float) -> VisionResult:
+        for q in self._ratios:
+            r = self._read_as(img, pill, center, q)
+            if r.present:
+                self._ratios = (q,)
+                break
+        return r
+
+    def _read_as(self, img: np.ndarray, pill: Pill, center: float, wide: float) -> VisionResult:
         res = VisionResult(pill=pill)
         h, w = img.shape[:2]
         ph = pill.height
         cy = 0.5 * (pill.top + pill.bot) + 0.01 * ph
-        half = 0.5 * TRACK_W_PER_PILL * ph
+        half = 0.5 * wide * ph
 
         def rows(a: float, b: float) -> Tuple[int, int]:
             y0 = int(round(cy + a * ph))

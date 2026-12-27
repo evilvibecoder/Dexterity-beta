@@ -15,13 +15,20 @@ Quick start
 Rod profiles
   - Auto / any rod: works with any normal rod, any bar color, any world tint.
   - Pinion's Aria (beta): follows the fish and keeps falling notes inside the bar.
-  - 35 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
+  - 38 rod presets (Seraphic, Heaven's, No-Life, Poseidon, Zeus, Kraken, Tempest, Trident,
     Aurora, Voyager, Fallen Divinity, Evil Pitchfork, Ancient Idol, Dreambreaker, Apollo's Sunshot, Poseidon's Lance, Lemonade
     Serenade, the Oaths and more): run on the Auto engine and set the rod name for auto-equip, a bite wait that
     fits the rod's lure speed, and the rod's bar size (30% + Control), which is used to throw
     out look-alikes in the scenery. Type in the Rod list to search.
-    Not supported yet: Tranquility Rod (4-lane rhythm game), Bellona's Waraxe (two minigames
-    at once), Requiem (extra clicks delete the fish).
+    Not supported yet: Tranquility Rod (4-lane rhythm game), Requiem (extra clicks delete the
+    fish).
+  - Bellona's Waraxe reels both fish at once: left mouse button for the left one, right mouse
+    button for the right one. Leave the mouse alone while it does.
+  - Stellarwave Melody clicks the zodiac signs in order while it keeps the fish covered.
+  - Fallen Divinity (angel and devil) and Black Fairy have reels of their own: pick their preset.
+  - Oppressor parries the balls by itself: it covers the landing spot and right-clicks (the game's
+    default key for it). Its rod can't be got in the game any more.
+    These five rods were made from videos and pictures, not tried with the real rods.
   - Lemonade Serenade has its own reel (wooden track, lemon bar): pick its preset, Auto can't
     read it. It follows the bar while holding squeezes it, and keeps holding for lemons when
     the fish stays covered anyway.
@@ -79,6 +86,11 @@ Auto Appraise (Appraise Anywhere gamepass)
   reader (English). If a roll puts the fish away, it takes it out again with its hotbar number.
   Without mutations picked it does all of them and doesn't stop for a good one.
   Set how many appraisals at most. F8 starts and stops it, F7 stops everything; F6 is only for fishing. Each appraisal costs C$.
+
+Auto scale (Setup tab)
+  Only if the macro doesn't react to your reel at all. Press the button, hook a fish by hand with a
+  normal rod and move the bar a little. It finds the reel on your screen and fits the macro to it;
+  it never clicks. "Back to normal" undoes it. Do it again if you change your screen's shape.
 
 Fake-bite protection
   A bite only counts when the same track, at the same place and with the same bar size, is

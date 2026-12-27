@@ -37,6 +37,7 @@ PILL_W_MIN = 0.0016         # pill core width / client width
 PILL_W_MAX = 0.0120
 TRACK_H_PER_PILL = 0.525    # track edge-to-edge / pill height (42 / 80)
 TRACK_W_PER_PILL = 12.9     # track width / pill height   (1034 / 80)
+TRACK_W = 0.404             # track width / client width (775 px at 1920x1080, 1034 at 2560x1369)
 CONST_TOL = 4               # max per-channel change between neighbouring rows for "flat"
 BLACK = 14                  # scene this dark (mean of r, g, b): a see-through dark track can't be told from it
 DIM = 90                    # dark scene: a track with a colour of its own may be hardly darker
@@ -46,6 +47,13 @@ CLEAR_BAR = 110             # bar this much brighter than the track: clear enoug
 SEARCH_X0, SEARCH_X1 = 0.24, 0.76
 SEARCH_Y0, SEARCH_Y1 = 0.66, 0.97
 PILL_CY_MIN, PILL_CY_MAX = 0.70, 0.93   # pill centre / client height (seen: 0.79 - 0.86)
+
+
+def track_ratios(client_w: int, client_h: int) -> Tuple[float, ...]:
+    """Track width / pill height to expect, likeliest first. The track grows with the window's width,
+    the marker with its height: in 16:9 that is the usual ratio, in 4:3 or ultrawide windows it isn't."""
+    r = TRACK_W * client_w / (0.0585 * max(1, client_h))
+    return (TRACK_W_PER_PILL,) if abs(r / TRACK_W_PER_PILL - 1) < 0.08 else (r, TRACK_W_PER_PILL)
 
 
 @dataclass
@@ -79,6 +87,7 @@ class VisionResult:
     track_mad: float = 0.0
     dark_ratio: float = 0.0
     edge_frac: float = 0.0
+    ends_seen: float = 0.0        # how clearly the track's ends are there, not just expected there
     reason: str = ""
 
 
@@ -300,7 +309,8 @@ def _refine_edge(prof: np.ndarray, guess: int, radius: int) -> int:
 class ReelVision:
     """Stateful analyzer: give it each captured search-region frame."""
 
-    def __init__(self, require_dark: bool = True) -> None:
+    def __init__(self, require_dark: bool = True, ratios: Optional[Tuple[float, ...]] = None) -> None:
+        self.ratios = ratios                   # track width / marker height to try (auto scale)
         self.require_dark = require_dark       # Pinion's Aria has a light track
         self.reset()
 
@@ -313,6 +323,7 @@ class ReelVision:
         self._client_h = 1
         self._region_y = 0
         self._row_off = 0
+        self._ratio: Optional[float] = None      # track width / pill height, once a reel was read
 
     # The capture region for a given game window: (left, top, width, height) in client px.
     @staticmethod
@@ -363,7 +374,13 @@ class ReelVision:
 
         last = VisionResult(reason="no fish marker")
         for p in pills[:6]:
-            r = self._try_pill(img, p, center_x)
+            if self._ratio:
+                r = self._try_pill(img, p, center_x, self._ratio)
+            else:
+                got = [(self._try_pill(img, p, center_x, q), q) for q in self.ratios or track_ratios(client_w, client_h)]
+                r, ratio = max(got, key=lambda g: (g[0].present, g[0].ends_seen))
+                if r.present and (r.ends_seen >= 999 or len(got) == 1):
+                    self._ratio = ratio
             if r.present:
                 self._track_cache = (p.top + row_off, p.bot + row_off, r.track_rows[0] + row_off,
                                      r.track_rows[1] + row_off, r.edge_strength)
@@ -376,7 +393,8 @@ class ReelVision:
         self._on_miss()
         return last
 
-    def _try_pill(self, img: np.ndarray, pill: Pill, center_x: float) -> VisionResult:
+    def _try_pill(self, img: np.ndarray, pill: Pill, center_x: float,
+                  ratio: float = TRACK_W_PER_PILL) -> VisionResult:
         res = VisionResult(pill=pill)
         h, w = img.shape[:2]
         ph = pill.height
@@ -386,7 +404,7 @@ class ReelVision:
             return res
         cy = 0.5 * (pill.top + pill.bot) + 0.01 * ph
         half_t = 0.5 * TRACK_H_PER_PILL * ph
-        exp_hw = 0.5 * TRACK_W_PER_PILL * ph
+        exp_hw = 0.5 * ratio * ph
         sc0 = int(max(0, center_x - exp_hw * 0.95))
         sc1 = int(min(w, center_x + exp_hw * 0.95))
         if sc1 - sc0 < 20 or not (center_x - exp_hw * 1.05 <= pill.cx <= center_x + exp_hw * 1.05):
@@ -492,6 +510,7 @@ class ReelVision:
                 return None
             cand = [v for v in (scan(-1), scan(1))
                     if v is not None and abs(v - exp_hw) <= 0.035 * exp_hw]
+            res.ends_seen = 999.0 if cand else 0.0
             if cand:
                 hw_use = max(cand)
             else:
@@ -504,6 +523,7 @@ class ReelVision:
                     e = float(grad_v[xl - 1:xl + 2].max() + grad_v[xr - 1:xr + 2].max())
                     if e > best_e:
                         best_e, hw_use = e, hw
+                res.ends_seen = best_e
                 if black and best_e < 12:                # no ends to be seen either
                     hw_use = exp_hw
             # a fish parked at the very end hides that track end: the track reaches past it
@@ -686,3 +706,4 @@ class ReelVision:
             self._lock_cols = None
             self._last_pill_cx = None
             self._track_cache = None
+            self._ratio = None

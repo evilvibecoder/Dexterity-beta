@@ -769,7 +769,7 @@ def keybinds():
     from types import SimpleNamespace as NS
     app = mk(raw_ui=json.dumps({"theme": "Nord", "appraise": {"count": 3, "delay": .8, "appraise": [.5, .5], "confirm": [.1, .1], "watch": [.2, .2]}}).encode()); b = stub(app); n0 = len(ERRS)
     check("usual keys", app.ui["keys"] == {"run": 0x75, "stop": 0x76, "appraise": 0x77, "angler": 0}, app.ui["keys"]); check("poller has them", FakeKeys.codes == (0x75, 0x76, 0x77), FakeKeys.codes)
-    check("old confirm / watch dropped", set(app.ui["appraise"]) == {"count", "delay", "appraise"}, app.ui["appraise"])
+    check("confirm kept, old watch dropped", set(app.ui["appraise"]) == {"count", "delay", "appraise", "confirm"}, app.ui["appraise"])
     made = []
     class Fake:
         running = False; done = 0; count = 3; last_seen = ""
@@ -779,11 +779,11 @@ def keybinds():
     real, fm.AutoAppraiser = fm.AutoAppraiser, Fake
     try:
         press = lambda vk, t=.4: (FakeKeys.q.append(vk), pump(app, t))
-        press(fm.VK_F8); check("F8 starts the appraiser", made and made[-1].running and not b.run); check("no confirm or watch spot", made[-1].a[1:3] == (None, None), made[-1].a)
+        press(fm.VK_F8); check("F8 starts the appraiser", made and made[-1].running and not b.run); check("confirm spot handed over, no watch spot", made[-1].a[1:3] == ((.1, .1), None), made[-1].a)
         press(fm.VK_F6); check("F6 leaves the appraiser alone", made[-1].running and not app.starting and not b.run)
         press(fm.VK_F8); check("F8 stops it", not made[-1].running and len(made) == 1)
         press(fm.VK_F8); press(fm.VK_F7); check("F7 stops it too", len(made) == 2 and not made[-1].running)
-        t = " ".join(texts(app.appr_win)); check("window: no confirm, no watch spot, names the key", "confirm" not in t and "Watch" not in t and "F8" in t, t[:300])
+        t = " ".join(texts(app.appr_win)); check("window: confirm button, no watch spot, names the key", "Yes / confirm button" in t and "Watch" not in t and "F8" in t, t[:300])
         app.show("Keybinds"); pump(app, .5); ev = lambda vk: app._key_pressed(NS(keycode=vk))
         app.ask_key("run"); press(fm.VK_F6, .2); check("no start while a key is picked", not app.starting)
         ev(0x45); check("letters refused", app.ui["keys"]["run"] == 0x75 and "can't be used" in app.key_lbl.cget("text"))
@@ -811,7 +811,8 @@ def appraise():
     st.invoke(); check("needs a point", app.appraiser is None and any("Set the Appraise" in t for t in texts(w)))
     sets = [x for x in walk(w) if isinstance(x, B) and x.cget("text") == "Set"]; sets[0].invoke(); pump(app, 3.6, lambda: "appraise" in app.ui["appraise"] and "appraise" in disk()[1].get("appraise", {}))
     check("point saved", app.ui["appraise"].get("appraise") == [.5, .5], app.ui["appraise"])
-    fm.get_cursor_pos = lambda: (9999, 9999); sets[0].invoke(); pump(app, 3.6, lambda: "not on Roblox" in texts(w)); check("off-window point refused", len(sets) == 1 and app.ui["appraise"]["appraise"] == [.5, .5]); fm.get_cursor_pos = lambda: (640, 360)
+    fm.get_cursor_pos = lambda: (9999, 9999); sets[0].invoke(); pump(app, 3.6, lambda: "not on Roblox" in texts(w)); check("off-window point refused", len(sets) == 2 and app.ui["appraise"]["appraise"] == [.5, .5]); fm.get_cursor_pos = lambda: (640, 360)
+    sets[1].invoke(); pump(app, 3.6, lambda: "confirm" in app.ui["appraise"] and "confirm" in disk()[1].get("appraise", {})); check("Yes / confirm spot picked and saved", app.ui["appraise"].get("confirm") == [.5, .5] and disk()[1]["appraise"].get("confirm") == [.5, .5], app.ui["appraise"]); app.ui["appraise"].pop("confirm", None)
     ents = [x for x in walk(w) if isinstance(x, fm.ctk.CTkEntry)]
     for c, d in (("x", "1"), ("", ""), ("3", "zz"), ("5", "nan"), ("5", "inf")):
         settext(ents[0], c); settext(ents[1], d); st.invoke(); ok = app.appraiser is None; pump(app, .1); check(f"count {c!r} delay {d!r} refused", ok)
@@ -828,6 +829,32 @@ def appraise():
     check("no callback errors in appraise", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 # ---------------------------------------------------------------- run
+@test
+def auto_scale():
+    app = mk(); b = stub(app); n0 = len(ERRS); made = []
+    class Fake:
+        def __init__(s, find, done, say): s.done, s.say, s.halted = done, say, False; made.append(s)
+        def start(s): s.say("Looking for your reel (90 s)")
+        def stop(s): s.halted = True; s.done(None, "Auto scale stopped.")
+    old, fm.AutoScale = fm.AutoScale, Fake
+    try:
+        app.show("Setup"); pump(app, .5); check("starts as normal", app.scale_lbl.cget("text") == "Now: normal")
+        app.toggle_scale(); pump(app, .2); check("looks for the reel", made and "Looking" in app.scale_lbl.cget("text") and "Stop" in app.scale_btn.cget("text"), app.scale_lbl.cget("text"))
+        app.toggle_scale(); pump(app, .2); check("second click stops it", made[0].halted and app.scaler is None and app.scale_btn.cget("text") == "Auto scale")
+        app.toggle_scale(); FakeKeys.q = [fm.VK_F7]; pump(app, .5); check("F7 stops it", made[1].halted and app.scaler is None)
+        fit = [1280, 720, .1, .16, .8, .8]
+        app.toggle_scale(); made[2].done(fit, "Done"); pump(app, .3); check("measurement saved", app.cfg.reel_fit == fit and disk()[0].get("reel_fit") == fit, app.cfg.reel_fit)
+        made[2].done([1280, 720, 0, 0, 1, .5], "late"); pump(app, .2); check("a late answer is ignored", app.cfg.reel_fit == fit)
+        app.toggle_scale(); made[3].done(None, "No reel found."); pump(app, .2); check("nothing found: the old one stays", app.cfg.reel_fit == fit and "No reel" in app.scale_lbl.cget("text"))
+        app.set_theme("Nord"); pump(app, .5); app.show("Setup"); pump(app, .5); check("shown after a rebuild", "80% wide" in app.scale_lbl.cget("text"), app.scale_lbl.cget("text"))
+        app.reset_scale(); pump(app, .2); check("back to normal", app.cfg.reel_fit == [] and app.scale_lbl.cget("text") == "Now: normal")
+        app.toggle_scale(); made[4].done([1280, 720, 0., 0., 1., 1.], "fits"); pump(app, .2); check("already fits: nothing stored", app.cfg.reel_fit == [])
+        app.toggle_scale(); app.start(); pump(app, .3); check("fishing stops it", made[5].halted and app.scaler is None); app.stop()
+        check("no callback errors", len(ERRS) == n0, ERRS[n0:]); kill(app)
+        for bad in (5, "x", [1], [1, 2, 3, 4, 5, 6], [1280, 720, 0, 0, "a", 1], {"a": 1}, None):
+            c = fm.AppConfig(); c.reel_fit = bad; check(f"bad measurement {bad} dropped", fm.clean_config(c).reel_fit == [], c.reel_fit)
+    finally: fm.AutoScale = old
+
 def run(names):
     for t in TESTS:
         if t.__name__ not in names: continue
