@@ -232,12 +232,15 @@ class HalibutVision(ReelVision):
         if cols.size == 0:
             return []
         wmax = max(5, int(0.20 * n))
+        found = []                                                   # its columns, its first row in the cut
         for g in np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1):
-            if not 2 <= g.size <= wmax:
-                continue
-            k = int(np.argmax(frac[:, g].mean(axis=1)))
-            same = np.flatnonzero(frac[:, g].mean(axis=1) >= frac[k, g].mean() - 1e-6)
-            top = int(round(float(t[same].mean())))                  # row in the cut
+            if g.size > wmax:                                         # a black scene around the reel
+                found += self._in_the_dark(frac[:, g[0]:g[-1] + 1], t, n, wmax, int(g[0]))
+            elif g.size >= 2:
+                k = int(np.argmax(frac[:, g].mean(axis=1)))
+                same = np.flatnonzero(frac[:, g].mean(axis=1) >= frac[k, g].mean() - 1e-6)
+                found.append((g, int(round(float(t[same].mean())))))
+        for g, top in found:
             # the shaft is thin at the top: beside it the frame, track or bar shows
             a, b = top + int(0.06 * n), top + int(0.42 * n)
             m = max(3, int(0.085 * n))
@@ -255,6 +258,33 @@ class HalibutVision(ReelVision):
                             color=(20, 15, 24), score=sc))
         out.sort(key=lambda p: -p.score)
         return out[:6]
+
+    @staticmethod
+    def _in_the_dark(frac: np.ndarray, t: np.ndarray, n: int, wmax: int, x: int) -> List[Tuple[np.ndarray, int]]:
+        """Where the ground is as black as the harpoon, every column has a dark piece of its length
+        somewhere. Only at the reel is there something brighter on both sides of it."""
+        m = max(4, int(0.22 * n))                                     # past the barbs
+        if frac.shape[1] <= 2 * m + 2:
+            return []
+        beside = np.maximum(frac[:, :-2 * m], frac[:, 2 * m:])
+        hit = (frac[:, m:-m] >= 0.80) & (beside <= 0.65)              # 0.80: a slash may cross it
+        out: List[Tuple[np.ndarray, int]] = []
+        rows = np.flatnonzero(hit.any(axis=1))
+        if rows.size == 0:
+            return out
+        for q in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):       # the reel, things below it
+            cols = np.flatnonzero(hit[q].any(axis=0))
+            for g in np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1):
+                if not 2 <= g.size <= wmax:
+                    continue
+                # above and below it is all black: the reel is in the middle of the places that fit best
+                sub = hit[np.ix_(q, g)].mean(axis=1) >= 0.5
+                if not sub.any():
+                    continue
+                side = np.where(sub, beside[np.ix_(q, g)].mean(axis=1), 9.0)
+                same = q[side <= side.min() + 0.5 / n]
+                out.append((g + m + x, int(round(float(t[same].mean())))))
+        return out
 
     # ---------------------------------------------------------------- frame + bar
     def _framed(self, img: np.ndarray, pill: Pill, center: float) -> VisionResult:

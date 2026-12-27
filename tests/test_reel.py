@@ -178,6 +178,36 @@ class Vision(unittest.TestCase):
                     with self.subTest(size=(W, H), kind=kind, w=w):
                         self.check(W, H, f, c - w / 2, c + w / 2, kind=kind)
 
+    def test_pitch_black_scene(self):
+        for W, H in ((1280, 720), (1920, 1080), (2560, 1369)):
+            _, _, w, h = ReelVision.search_region(W, H)
+            for v in (0, 3, 5, 8, 11, 14):
+                for wd, c, f in ((.2, .5, .45), (.41, .3, .7), (.5, .25, .4), (.36, .82, .9)):
+                    with self.subTest(size=(W, H), v=v, w=wd):
+                        self.check(W, H, f, c - wd / 2, c + wd / 2, bg=np.full((h, w, 3), v, float), tol=.025)
+
+    def test_dark_red_track_in_a_dark_cave(self):
+        """Evil Pitchfork: its track is (47, 11, 16) over (43, 31, 45), hardly darker than the cave."""
+        for W, H in ((1280, 720), (1920, 1080), (2560, 1369)):
+            for bl, br, f in ((.3, .7, .5), (.0, .4, .03), (.47, .87, .7), (.4, .6, .55)):
+                im, x0 = frame(W, H, f, bl, br, bg=np.full(ReelVision.search_region(W, H)[:1:-1] + (3,), (43., 31, 45)))
+                track = np.abs(im.astype(int) - np.array([43, 31, 45]) * .34).max(2) <= 2
+                im[track] = (47, 11, 16)
+                r = ReelVision().analyze(im, W, H, x0)
+                self.assertTrue(r.present, (W, bl, r.reason))
+                for got, want in ((r.det.fish_x, f), (r.det.bar_left, bl), (r.det.bar_right, br)):
+                    self.assertAlmostEqual(got, want, delta=.02)
+
+    def test_dark_places_without_a_reel(self):
+        rng = np.random.default_rng(5)
+        for v in (0, 5, 12, 30, 60):
+            for noise in (0, 3, 12):
+                im = np.clip(v + rng.normal(0, noise, (335, 999, 3)), 0, 255).astype(np.uint8)
+                im[60:75, 430:570] = 235                          # a line of text, a lamp post, a sign
+                im[150:215, 480:488] = 200
+                im[230:290, 300:420] = 240
+                self.assertFalse(ReelVision().analyze(im, 1920, 1080, 460).present, (v, noise))
+
     def test_wide_bar_at_wall_is_not_mirrored(self):
         for kind in ("tex", "flat"):
             for bl in (0., .5):

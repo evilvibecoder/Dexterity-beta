@@ -28,14 +28,18 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Seraphic Rod": ("rod:seraphic", "seraphic", 95, 0.25,
                      "Divine Judgement beam fills progress: keeps reeling through the flash"),
     "Ethereal Prism Rod": ("rod:ethereal_prism", "ethereal prism", 95, 0.25, "wide bar"),
-    "Rod of the Forgotten Fang": ("rod:forgotten_fang", "forgotten fang", 80, 0.22, ""),
+    "Fallen Divinity": ("rod:fallen_divinity", "fallen divinity", 111, None,
+                        "Angel: feathers fall across the bar. Devil: fish freezes now and then. Both are ignored"),
+    "Rod of the Forgotten Fang": ("rod:forgotten_fang", "rod of the forgotten fang", 80, 0.22, ""),
     "Heaven's Rod": ("rod:heavens", "heaven", 30, 0.20, "slow lure: waits longer for bites"),
-    "Rod of the Eternal King": ("rod:eternal_king", "eternal king", 50, 0.175, ""),
+    "Rod of the Eternal King": ("rod:eternal_king", "rod of the eternal king", 50, 0.175, ""),
     "No-Life Rod": ("rod:no_life", "no-life", 90, 0.23, "stuns the fish now and then"),
     "Poseidon Rod": ("rod:poseidon", "poseidon rod", 50, 0.20, ""),
     "Zeus Rod": ("rod:zeus", "zeus", 70, 0.05, "narrow bar"),
     "Kraken Rod": ("rod:kraken", "kraken", 60, 0.20, ""),
-    "Rod of the Depths": ("rod:depths", "depths", 65, 0.15, ""),
+    "Rod of the Depths": ("rod:depths", "rod of the depths", 65, 0.15, ""),
+    "Evil Pitchfork": ("rod:evil_pitchfork", "evil pitchfork", 150, None,
+                       "dark red track; slashes stun the fish. Narrow bar without Control enchants"),
     "Exalted Rod": ("rod:exalted", "exalted", 55, 0.15, ""),
     "Tempest Rod": ("rod:tempest", "tempest", 90, 0.15, ""),
     "Celestial Rod": ("rod:celestial", "celestial", 50, 0.21, ""),
@@ -68,6 +72,11 @@ ROD_PRESETS: Dict[str, RodPreset] = {
     "Ruinous Oath": ("rod:ruinous_oath", "ruinous oath", None, None,
                      "bar shrinks on perfect catches: follows any width"),
 }
+
+# Search texts from v1.3 and older that also matched other rods: settings that still hold one get
+# the preset's full name instead.
+OLD_SEARCH = {"rod:forgotten_fang": "forgotten fang", "rod:eternal_king": "eternal king",
+              "rod:depths": "depths"}
 
 PRESET_BY_MODE = {v[0]: (k,) + v[1:] for k, v in ROD_PRESETS.items()}
 

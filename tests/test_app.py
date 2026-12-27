@@ -290,6 +290,34 @@ def preset_turns_on_auto_equip():
     said = []; app.log = said.append; app.rod_sel.choose("Legacy white-bar detector"); check("log doesn't claim it is off", app.cfg.auto_equip and "off" not in said[0], said); kill(app)
 
 @test
+def rod_of_the_types_full_name():
+    """"depths" alone also finds other rods, so these type the whole name, old settings included."""
+    old = {"rod:depths": "depths", "rod:eternal_king": "eternal king", "rod:forgotten_fang": "forgotten fang"}
+    for ui in ({}, {"equip_names": dict(old)}):
+        app = mk(ui=ui); stub(app)
+        for lab in ("Rod of the Depths", "Rod of the Eternal King", "Rod of the Forgotten Fang"):
+            app.rod_sel.choose(lab)
+            check(f"{lab} full name", app.cfg.equip_rod == app.equip_var.get() == lab.lower(), app.cfg.equip_rod)
+        app.equip_var.set("my own"); app.rod_sel.choose("Kraken Rod"); app.rod_sel.choose("Rod of the Forgotten Fang")
+        check("typed by hand is kept", app.cfg.equip_rod == "my own", app.cfg.equip_rod); kill(app)
+
+@test
+def pages_stay_laid_out():
+    """Switching pages only moves them into view: exactly one is on the stage, at the stage's size."""
+    app = mk(); stub(app); names = list(app.pages)
+    def seen():
+        app.root.update(); s = app.stage
+        return [n for n in names if (f := dict.__getitem__(app.pages, n)).winfo_manager() and f.winfo_x() < s.winfo_width()]
+    def fits(): p, s = app.pages[app.page], app.stage; return (p.winfo_x(), p.winfo_y(), p.winfo_width(), p.winfo_height()) == (0, 0, s.winfo_width(), s.winfo_height())
+    for size in ("1000x780", "1240x860", "960x740"):
+        app.root.geometry(size); app.root.update()
+        for n in names + names[::-1]:
+            app.show(n); check(f"only {n} is seen at {size}", seen() == [n] and fits(), (seen(), fits()))
+    app.show("Tuning"); app.set_theme("Furry"); pump(app, .3)
+    check("same page after a theme change", seen() == ["Tuning"] and fits(), seen())
+    app.show("Tuning"); check("showing the open page again keeps it", seen() == ["Tuning"], seen()); kill(app)
+
+@test
 def pages_on_demand():
     """Pages are built when first needed; everything must work before and after that."""
     app = mk(); stub(app); n0 = len(ERRS)

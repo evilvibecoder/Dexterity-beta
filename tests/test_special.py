@@ -703,6 +703,36 @@ def test_halibut_reads_its_real_framed_reel():
             assert (ex is None) == (badge is None) and (ex is None or abs(ex - badge) < .02), (k, ex)
 
 
+def test_halibut_reel_over_black_ground():
+    """A tester at the Hadal depths: the ground is as black as the harpoon, the reel was never seen."""
+    from PIL import Image
+    from autofisch.halibut import HalibutVision, find_badge
+    from autofisch.vision import ReelVision
+    for k in (1.0, 1.3, .8, .7):
+        W, H = round(1918 * k), round(1003 * k)
+        X, Y, w, h = ReelVision.search_region(W, H)
+        for name, fish, bl, br, badge in (("dark_badge", .5, .3, .7, .8), ("dark_off", .71, .13, .53, None)):
+            pic = Image.fromarray(_raw(name))
+            pic = np.asarray(pic.resize((w, round(pic.height * k)), Image.LANCZOS))
+            img = np.full((h, w, 3), 14, np.uint8)
+            y = round(100 * k)
+            img[y:y + pic.shape[0]] = pic[:h - y]
+            r = HalibutVision().analyze(img, W, H, X)
+            d = r.det
+            assert r.present, (k, name, r.reason)
+            assert abs(d.fish_x - fish) < .02 and abs(d.bar_left - bl) < .02 and abs(d.bar_right - br) < .02, (k, name, d)
+            (y0, y1), (x0, x1) = r.track_rows, r.track_cols
+            th = y1 - y0 + 1
+            ex = find_badge(img[max(0, y0 - int(3.2 * th)):y0, x0:x1], th)
+            assert (ex is None) == (badge is None) and (ex is None or abs(ex - badge) < .02), (k, name, ex)
+    rng = np.random.default_rng(2)
+    for base in (0, 14, 35, 48, 60):                      # black ground without a reel stays nothing
+        for noise in (0, 4, 15):
+            img = np.clip(base + rng.normal(0, noise, (h, w, 3)), 0, 255).astype(np.uint8)
+            v = HalibutVision()
+            assert not any(v.analyze(img, W, H, X).present for _ in range(15)), (base, noise)
+
+
 def test_halibut_leans_to_the_real_badge_in_the_engine():
     """Whole engine on real frames: it sees the (!) and aims so the bar covers it and the fish."""
     for name in ("badge_far", "badge_near"):

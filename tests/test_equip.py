@@ -158,6 +158,13 @@ def bag_normal_path_every_preset():
     assert not bad, bad
 
 @test
+def rod_of_the_presets_ignore_lookalikes():
+    for lab in ("Rod of the Depths", "Rod of the Eternal King", "Rod of the Forgotten Fang"):
+        tail = lab.replace("Rod of the ", "")
+        g = Game(owned=[f"{tail} Lookalike Rod", lab])
+        assert g.equip(R.ROD_PRESETS[lab][1], full=True) and g.cur == lab, (lab, g.cur)
+
+@test
 def bag_never_opens():
     g = Game(opens=None); r = g.equip("zeus")
     assert not r and g.cur == "Flimsy Rod" and not g.leaked and g.keys == [0x32], (r, g.log)

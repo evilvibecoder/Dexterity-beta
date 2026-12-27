@@ -38,6 +38,9 @@ PILL_W_MAX = 0.0120
 TRACK_H_PER_PILL = 0.525    # track edge-to-edge / pill height (42 / 80)
 TRACK_W_PER_PILL = 12.9     # track width / pill height   (1034 / 80)
 CONST_TOL = 4               # max per-channel change between neighbouring rows for "flat"
+BLACK = 14                  # scene this dark (mean of r, g, b): a see-through dark track can't be told from it
+DIM = 90                    # dark scene: a track with a colour of its own may be hardly darker
+CLEAR_BAR = 110             # bar this much brighter than the track: clear enough for the two cases above
 
 # Where to look, relative to the game window (generous on purpose).
 SEARCH_X0, SEARCH_X1 = 0.24, 0.76
@@ -434,6 +437,11 @@ class ReelVision:
                         best = (sc, yt, ft, ybb, fb)
             _, ty0, f0, yb, f1 = best
             ty1 = yb - 1
+        # pitch black all around: only the bar's own edges show, and it is taller than the track
+        rows = [y for y in (pill.top - 3, pill.top - 2, pill.bot + 2, pill.bot + 3) if 0 <= y < h]
+        black = bool(rows) and float(np.median(img[rows, sc0:sc1].mean(axis=2))) < BLACK
+        if black and ty1 + 1 - ty0 > (TRACK_H_PER_PILL + 0.04) * ph:
+            ty0, ty1 = int(round(cy - half_t)), int(round(cy + half_t))
         res.edge_strength = min(f0, f1)
         if min(f0, f1) < 0.10 or ty1 - ty0 < 4:
             res.reason = "no track around marker"
@@ -496,6 +504,8 @@ class ReelVision:
                     e = float(grad_v[xl - 1:xl + 2].max() + grad_v[xr - 1:xr + 2].max())
                     if e > best_e:
                         best_e, hw_use = e, hw
+                if black and best_e < 12:                # no ends to be seen either
+                    hw_use = exp_hw
             # a fish parked at the very end hides that track end: the track reaches past it
             hw_use = max(hw_use, min(abs(pill.cx - center_x) + 0.5 * (pill.x1 - pill.x0), exp_hw * 1.05))
             tx0 = int(round(center_x - hw_use))
@@ -544,7 +554,10 @@ class ReelVision:
             else:
                 other[:ba] = True
             sm, om = seg & mask, other & mask
-            if sm.sum() >= 3 and om.sum() >= 3:
+            if black:                                            # nothing but the bar is bright there
+                if prof[seg].mean() < prof[other].mean():
+                    ba, bb = (bb, n) if near_l else (0, ba)
+            elif sm.sum() >= 3 and om.sum() >= 3:
                 if float(edge_amt[sm].mean()) > float(edge_amt[om].mean()):
                     # the "segment" has the track's edges -> the bar is the other piece
                     ba, bb = (bb, n) if near_l else (0, ba)
@@ -577,7 +590,12 @@ class ReelVision:
             lout = float(np.median(outside.mean(axis=2)))
             res.dark_ratio = lin / max(1.0, lout)
             # real game: inside/outside brightness is 0.27-0.36 everywhere (even in flashes)
-            if self.require_dark and not (lin <= 0.62 * lout and lout - lin >= 3):
+            barc = float(np.median(prof[ba + 2:max(ba + 3, bb - 2)].mean(axis=1)))
+            clear = barc - lin >= CLEAR_BAR
+            if clear and lout < BLACK:
+                pass                                     # nothing left to compare the track with
+            elif self.require_dark and not (lin <= 0.62 * lout and lout - lin >= 3) \
+                    and not (clear and lout < DIM and lin <= 0.9 * lout and ts >= 8):
                 res.reason = "track not darker than scene"
                 return res
             if not self.require_dark and ts < 12:
@@ -586,7 +604,7 @@ class ReelVision:
             t_e = max(3.0, 0.35 * ts)
             frac = float(((top_d[cols] > t_e) & (bot_d[cols] > t_e)).mean())
             res.edge_frac = frac
-            if frac < 0.5:
+            if frac < 0.5 and not (clear and lout < BLACK):
                 res.reason = f"track edges weak ({frac:.2f})"
                 return res
         # 5b. bar side edges must run the full track height (unless at a track end)

@@ -85,7 +85,7 @@ ROD_PROFILES = {
     "Lullaby (special)": "lullaby",
     "Legacy white-bar detector": "normal_white",
 }
-from autofisch.rodpresets import ROD_PRESETS, PRESET_BY_MODE, bar_width_for, is_preset, wait_for_lure
+from autofisch.rodpresets import OLD_SEARCH, ROD_PRESETS, PRESET_BY_MODE, bar_width_for, is_preset, wait_for_lure
 _legacy = ROD_PROFILES.pop("Legacy white-bar detector")
 for _lab, (_mode, _eq, _lure, _ctl, _note) in ROD_PRESETS.items():
     ROD_PROFILES[_lab] = _mode
@@ -740,6 +740,8 @@ class App:
         if mode not in names:
             legacy = {AUTO: self.cfg.equip_name_auto, "pinion": self.cfg.equip_name_pinion}.get(mode)
             names[mode] = legacy or DEFAULT_EQUIP.get(mode, "")
+        elif mode in OLD_SEARCH and str(names[mode]).strip().lower() == OLD_SEARCH[mode]:
+            names[mode] = DEFAULT_EQUIP[mode]
         return names[mode]
 
     def apply_equip_name(self, mode, name):
@@ -935,7 +937,7 @@ class App:
         ctk.CTkLabel(words, text=title, font=F(21 if art is not None else 24, "bold"), text_color=C["accent"]).pack(anchor="w")
         ctk.CTkLabel(words, text=fl.get("tag", f"AUTO FISH  v{VERSION}"), font=F(10, "bold"),
                      text_color=C["muted"]).pack(anchor="w")
-        self.nav = {}
+        self.nav, self._nav_on = {}, {}
         icons = ("Home", "Angler", "Setup", "Tuning", "Log", "Credits")
         if not fl.get("cam_map"):
             ctk.CTkFrame(side, fg_color=C["border"], height=1).pack(fill="x", padx=18, pady=(16, 10))
@@ -981,7 +983,10 @@ class App:
         self.content.grid(row=0, column=1, sticky="nsew")
         self.logbox = self.check_lbl = self.report_box = None      # made with their pages
         self._viz_key = None
-        self.pages = Pages({n: ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0) for n in icons},
+        self.stage = ctk.CTkFrame(self.content, fg_color=C["bg"], corner_radius=0)
+        self.stage.pack(fill="both", expand=True, padx=24, pady=20)
+        self._on_stage = None
+        self.pages = Pages({n: ctk.CTkFrame(self.stage, fg_color=C["bg"], corner_radius=0) for n in icons},
                            {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup, "Tuning": self.build_tuning,
                             "Log": self.build_log, "Credits": self.build_credits})
         self.pages["Home"]
@@ -997,7 +1002,10 @@ class App:
         busy = self.bot.is_running or self.starting or self._equip_pending
         if not busy:
             try:
-                pages.step(next(iter(pages.todo)))
+                name = next(iter(pages.todo))
+                pages.step(name)
+                if name not in pages.todo and pages[name] is not self._on_stage:
+                    self._park(pages[name])          # laid out now, so its first opening is quick too
             except Exception:
                 pass
         self.root.after(1000 if busy else 30, lambda: self._build_ahead(pages))
@@ -1072,10 +1080,17 @@ class App:
         if Select._open is not None:
             Select._open.close()
         self.page = name
-        for f in self.pages.values():
-            f.pack_forget()
-        self.pages[name].pack(fill="both", expand=True, padx=24, pady=20)
+        page = self.pages[name]
+        old, self._on_stage = self._on_stage, page
+        # The other pages wait beside the visible one, already laid out: nothing has to be built up
+        # again (or shows half painted) when they come into view.
+        tk.Place.place_configure(page, relx=0, rely=0, relwidth=1, relheight=1, width=0, height=0)
+        if old is not None and old is not page:
+            self._park(old)
         for n, b in self.nav.items():
+            if self._nav_on.get(n) == (n == name):
+                continue
+            self._nav_on[n] = n == name
             col = C["accent"] if n == name else C["text"]
             b.configure(fg_color=C["sel"] if n == name else "transparent", text_color=col,
                         image=nav_icon(n, col))
@@ -1084,6 +1099,14 @@ class App:
                 self._draw_cam_map()
             except Exception:
                 pass
+
+    def _park(self, page):
+        """Keep a page next to the visible area at its present size (resizing leaves it alone)."""
+        w, h = self.stage.winfo_width(), self.stage.winfo_height()
+        if w > 1 and h > 1:
+            tk.Place.place_configure(page, relx=2, rely=0, relwidth=0, relheight=0, width=w, height=h)
+        else:                                        # the window isn't laid out yet
+            page.place_forget()
 
     def page_title(self, parent, text, sub):
         ctk.CTkLabel(parent, text=text, font=F(24, "bold"), text_color=C["text"]).pack(anchor="w")
