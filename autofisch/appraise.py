@@ -13,6 +13,7 @@ With `wanted` mutations the big label over the character is read instead (held f
 before every click. An appraisal costs C$ and wipes the mutation that is there, so it never clicks
 on when it can't tell what the fish has. With some cameras the bag covers that label, so the slot
 in the hand (white border in the hotbar) is read first: tags in colour, the fish's name in white.
+A roll can put the fish away: then it is looked up in the hotbar and taken out again with its number.
 
 Screen reading + normal clicks only.
 """
@@ -30,7 +31,8 @@ import numpy as np
 from . import screentext
 from .mutations import KNOWN, find, maybe
 from .screentext import Line, plain
-from .win32_utils import ensure_roblox_cast_ready, find_roblox_client_rect, is_roblox_foreground, move_and_click
+from .win32_utils import (ensure_roblox_cast_ready, find_roblox_client_rect, is_roblox_foreground, key_tap,
+                          move_and_click)
 
 try:
     import mss
@@ -80,6 +82,7 @@ class Label:
     tags: List[str] = field(default_factory=list)      # every reading of the line above the name
     weight: str = ""
     hidden: bool = False                      # there is a tag, but it can't be read
+    held: bool = True                         # False = in the hotbar, but not in the hand
 
     @property
     def text(self) -> str:
@@ -205,6 +208,7 @@ def _coloured(img: np.ndarray, x: int, y: int, t: int, line: Line) -> List[Tuple
     return out
 
 
+PITCH = 1.016                                 # from one hotbar square to the next, in squares
 MIDDLE = 0.535                                # the words are around this height of a square
 
 
@@ -260,6 +264,18 @@ def read_slot(img: np.ndarray, read=None) -> Label:
     """The fish in the hand, from its hotbar slot. img: the whole window (BGR)."""
     slot = held_slot(img)
     return read_square(img[:, :, :3], slot, read) if slot else Label()
+
+
+def slot_number(slot: Tuple[int, int, int], W: int) -> Optional[int]:
+    """The key of a hotbar square (left, top, size): 9 of them, in the middle of the window."""
+    k = (slot[0] + slot[2] / 2 - W / 2) / (slot[2] * PITCH) + 5
+    return round(k) if 0.7 < k < 9.3 and abs(k - round(k)) < 0.3 else None
+
+
+def other_slots(slot: Tuple[int, int, int], W: int) -> List[Tuple[int, int, int]]:
+    n = slot_number(slot, W)
+    return [(int(round(slot[0] + (i - n) * slot[2] * PITCH)), slot[1], slot[2])
+            for i in range(1, 10) if i != n] if n else []
 
 
 class AutoAppraiser:
@@ -352,18 +368,40 @@ class AutoAppraiser:
                                    "width": int((x1 - x0) * rw), "height": int((y1 - y0) * rh)}))
         if self._slot is not False:           # keep to one place: they are written differently
             whole = np.asarray(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
-            label = read_slot(whole)
-            if label.name or self._slot:
-                self._slot = True
+            slot = held_slot(whole)
+            label = read_square(whole[:, :, :3], slot) if slot else Label()
+            if label.name and (not self._first or self._is_it(label)):
+                self._slot, self._at = True, slot
+                if self._twins is None:       # another fish with this name: never mix them up
+                    self._twins = any(alike(read_square(whole[:, :, :3], s).name, label.name) > 0.7
+                                      for s in other_slots(slot, rw))
                 return label
+            if self._slot:
+                return self._put_away(whole, rw) or self._over_head(img, rh)
         label = read_label(img, rh)
         if label.name:
             self._slot = False
         return label
 
+    def _is_it(self, label: Label) -> bool:
+        return bool(label.name and self._first) and alike(label.name[-len(self._first):], self._first) >= 0.5
+
+    def _put_away(self, whole: np.ndarray, W: int) -> Optional[Label]:
+        """The fish is no longer in the hand: look for it in the hotbar."""
+        for slot in [self._at] + ([] if self._twins else other_slots(self._at, W)):
+            label = read_square(whole[:, :, :3], slot)
+            if self._is_it(label):
+                self._at, label.held = slot, False
+                return label
+        return None
+
+    def _over_head(self, img: np.ndarray, H: int) -> Label:
+        label = read_label(img, H)
+        return label if self._is_it(label) else Label()
+
     def _check(self, sct, before: Optional[Label]):
         """(why to stop, label). Looks again until the label can be read and has changed."""
-        label, tries, unsure = Label(), 0, True
+        label, tries, unsure, away = Label(), 0, True, 0
         while tries < (20 if unsure else 6):  # the game's announcements can cover it for some seconds
             if tries and self._stop.wait(self.PAUSE):
                 return "stopped", label
@@ -376,7 +414,7 @@ class AutoAppraiser:
                 continue
             tries += 1
             label, unsure = self._look(sct, rect), True
-            if label.name and self._first and alike(label.name[-len(self._first):], self._first) < 0.5:
+            if label.name and self._first and not self._is_it(label):
                 label = Label()               # some other text: the fish itself never changes
             if not label.name:
                 continue
@@ -397,6 +435,12 @@ class AutoAppraiser:
                 return f"got {hit}!", label
             if label.hidden or any(maybe(t, self.wanted) for t in label.tags):
                 continue                      # not sure: look again
+            if not label.held:                # the game may take it out by itself: give it a moment
+                away += 1
+                key = slot_number(self._at, rect[2])
+                if away == 3 and key and not self._stop.is_set() and is_roblox_foreground():
+                    key_tap(0x30 + key)
+                continue
             unsure = False
             if before is not None and label.same(before):
                 continue                      # the new result may not be there yet
@@ -406,10 +450,14 @@ class AutoAppraiser:
                     "and keep the bag open"), label
         if label.hidden or any(maybe(t, self.wanted) for t in label.tags):
             return "there may be a mutation I can't read - check your fish!", label
+        if not label.held:
+            return "the game put your fish away - hold it again and press Start", label
         return None, label                    # nothing new
 
     def _until_wanted(self, sct) -> str:
         self._first: Optional[str] = None
+        self._at: Optional[Tuple[int, int, int]] = None      # the fish's square in the hotbar
+        self._twins: Optional[bool] = None    # the hotbar has another fish with the same name
         self._slot: Optional[bool] = None     # read the hotbar slot (True) or the label (False)
         why, label = self._check(sct, None)
         if why:

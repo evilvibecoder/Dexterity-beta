@@ -76,7 +76,8 @@ Auto Appraise (Appraise Anywhere gamepass)
   for 3 seconds. Click the mutations you want: it reads your fish in the hotbar and
   stops as soon as the fish has one of them. Put the fish in a hotbar slot, hold it and open the bag. It also stops
   when it can't read the label, so it doesn't roll a good mutation away. Needs Windows' own text
-  reader (English). Without mutations picked it can stop when a watch spot changes instead.
+  reader (English). If a roll puts the fish away, it takes it out again with its hotbar number.
+  Without mutations picked it does all of them and doesn't stop for a good one.
   Set how many appraisals at most; F7 stops it. Each appraisal costs C$.
 
 Fake-bite protection

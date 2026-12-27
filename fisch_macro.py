@@ -1745,8 +1745,7 @@ class App:
                      text_color=C["muted"], font=F(11), justify="left").pack(anchor="w", padx=10)
         status = {}
         rows = (("appraise", "Appraise button", "in your inventory (needed)"),
-                ("confirm", "Yes / confirm button", "if a pop-up asks (optional)"),
-                ("watch", "Watch spot", "not needed with mutations picked; else stops when it changes (optional)"))
+                ("confirm", "Yes / confirm button", "if a pop-up asks (optional)"))
         for key, label, sub in rows:
             r = self.row(f, label, sub)
             st = ctk.CTkLabel(r, text="", text_color=C["muted"], font=F(11), width=110, anchor="e")
@@ -1782,7 +1781,7 @@ class App:
         known = [n for group in (MUTATIONS, ATTRIBUTES, EVENT_MUTATIONS) for n, _ in group]
         have = cfg.get("wanted")
         cfg["wanted"] = [n for n in known if n in have] if isinstance(have, list) else []
-        r = self.row(f, "Stop when it gets", "click the ones you want")
+        r = self.row(f, "Stop when it gets", "click the ones you want; none = it does all of them")
         picked = ctk.CTkLabel(r, text="", text_color=C["accent"], font=F(11, "bold"))
         ctk.CTkButton(r, text="Clear", width=56, fg_color=C["card2"], hover_color=C["card2_h"],
                       text_color=C["text"], font=F(11),
@@ -1857,7 +1856,7 @@ class App:
             ended[0] = ""
             self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
                                            tuple(cfg["confirm"]) if cfg.get("confirm") else None,
-                                           tuple(cfg["watch"]) if cfg.get("watch") else None,
+                                           None,        # a watch spot changes with every roll: it always stopped after 1
                                            cfg["count"], cfg["delay"],
                                            lambda m: self.root.after(0, lambda: self.log(m)), done,
                                            wanted=cfg["wanted"])

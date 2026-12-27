@@ -462,7 +462,7 @@ def appraise_wanted_never_clicks_blind():
             b = A.AutoAppraiser((.4, .6), None, None, 5, 1, lambda m: None, d.append, wanted=["Midas"]); b.start(); b._th.join(5)
         assert not n and "can't read text" in d[0], (n, d)
 
-def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=None, rod=False):
+def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=None, rod=False, at=None, twin=None):
     """A bag that covers the label over the character, and the hotbar: the slot in the hand has a white border."""
     from PIL import Image, ImageDraw, ImageFont
     W = H * 16 // 9; im = Image.new("RGB", (W, H), (150, 152, 150)); d = ImageDraw.Draw(im); t = int(.0665 * H); f = lambda k: ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", int(k * t))
@@ -475,8 +475,9 @@ def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=No
             d.text((x + t / 2, y + (.535 + (i - (n - 1) / 2) * .195) * t), w, font=f(.18), fill=cols[i] if i < len(cols) else (253, 253, 253), anchor="mm")
         if kg: d.text((x + .97 * t, y + .87 * t), kg, font=f(.17), fill=(179, 179, 179), anchor="rm", stroke_width=1, stroke_fill=(15, 15, 15))
     x = W // 2 - 4 * t; y = int(.64 * H); tile(x, y, ["Mourned", name.split()[0]], "4.4Kg", [(120, 160, 250)])      # another one in the bag
-    y = int(.93 * H); hx = x + int(5 * 1.03 * t); tile(x, y, ["Abyssal", "Specter", "Rod"], None)
+    y = int(.93 * H); hx = x + int(5 * 1.03 * t) if at is None else round(W / 2 + (at - 5) * 1.016 * t - t / 2); x = x if at is None else round(W / 2 - 4 * 1.016 * t - t / 2); tile(x, y, ["Abyssal", "Specter", "Rod"], None)
     tile(hx, y, list(tags) + name.split(), kg, cols)
+    if twin: tile(round(W / 2 + (twin - 5) * 1.016 * t - t / 2), y, ["Midas"] + name.split(), "8Kg", [(250, 235, 170)])
     if held: q = x if rod else hx; d.rectangle((q, y, q + t - 1, y + t - 1), outline=(255, 255, 255), width=1 + (H < 1300))
     return np.asarray(im)[:, :, ::-1]
 
@@ -500,6 +501,29 @@ def appraise_slot_never_clicks_blind():
     for tags, dark in ((["Mourned"], 0), (["Shiny", "Mourned"], 1), (["Mourned", "Hexed"], 0)):
         a, n, why = appr_want([B(kg="1.7Kg"), B(tags, dark=dark), B(kg="9.4Kg")], ["Mourned"]); assert n == 1 and why != "done", (tags, dark, n, why)
     a, n, why = appr_want([B()], ["Mourned"]); eq(n, 3, why); assert "nothing changes" in why, why
+
+@test
+def appraise_fish_put_away_by_the_roll():
+    B = lambda *a, at=4, **k: bag_shot(*a, at=at, **k)
+    def run(shots, back=True, **kw):
+        keys = []; n = [0]
+        def tap(vk, *a, **k):
+            keys.append(vk - 0x30)
+            if back: LabelSct.img = shots[n[0]][1]
+        def click(*p, **k): n[0] = min(n[0] + 1, len(shots) - 1); LabelSct.img = shots[n[0]][0]
+        r = appr_want([s[0] for s in shots], ["Mourned"], move_and_click=click, key_tap=tap, **kw)
+        return r and (r[0].done, r[2], keys)
+    for at in (1, 4, 9):
+        two = lambda t, kg, to=at: (B(t, kg=kg, at=to, held=False), B(t, kg=kg, at=to))
+        if at == 1: two = lambda t, kg, to=2: (B(t, kg=kg, at=2, held=False), B(t, kg=kg, at=2))
+        k = max(at, 2); r = run([(B(kg="1.7Kg", at=k),) * 2, two(["Hexed"], "3.1Kg"), two([], "4.4Kg"), two(["Mourned"], "5.2Kg")])
+        if r is None: return
+        eq(r, (3, "got Mourned!", [k, k]), "taken out again, never over a wanted one")
+    eq(run([(B(kg="1.7Kg"),) * 2, (B(["Hexed"], kg="3Kg", at=6, held=False), B(["Hexed"], kg="3Kg", at=6)), (B(["Mourned"], kg="5Kg", at=6),) * 2]), (2, "got Mourned!", [6]), "it moved to another slot")
+    r = run([(B(kg="1.7Kg", twin=6),) * 2, (B(kg="1.7Kg", twin=6, held=False).copy(),) * 2]); eq(r[0], 1, r)
+    a = B(kg="1.7Kg", twin=6); gone = B(name="Zzz", kg=None, held=False, twin=None); both = gone.copy(); both[:, int(a.shape[1] * .52):] = a[:, int(a.shape[1] * .52):]
+    r = run([(a,) * 2, (both,) * 2]); assert r[0] == 1 and "can't see" in r[1] and not r[2], ("another fish with that name is left alone", r)
+    r = run([(B(kg="1.7Kg"),) * 2, (B(["Hexed"], kg="3Kg", held=False),) * 2], back=False); assert r[0] == 1 and "put your fish away" in r[1] and r[2] == [4], r
 
 @test
 def appraise_squares_on_a_real_bag():
