@@ -462,6 +462,66 @@ def appraise_wanted_never_clicks_blind():
             b = A.AutoAppraiser((.4, .6), None, None, 5, 1, lambda m: None, d.append, wanted=["Midas"]); b.start(); b._th.join(5)
         assert not n and "can't read text" in d[0], (n, d)
 
+def bag_shot(tags=(), name="Red Snapper", kg="2.3Kg", H=1009, held=True, dark=None, rod=False):
+    """A bag that covers the label over the character, and the hotbar: the slot in the hand has a white border."""
+    from PIL import Image, ImageDraw, ImageFont
+    W = H * 16 // 9; im = Image.new("RGB", (W, H), (150, 152, 150)); d = ImageDraw.Draw(im); t = int(.0665 * H); f = lambda k: ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", int(k * t))
+    d.rectangle((W // 2 - 5 * t, int(.6 * H), W // 2 + 5 * t, int(.9 * H)), fill=(32, 35, 35))
+    cols = [(250, 235, 170), (120, 160, 250), (150, 240, 150)][:len(tags)]
+    if dark is not None: cols[dark] = (44, 32, 60)
+    def tile(x, y, words, kg, cols=()):   # name in white, tags in colour
+        d.rectangle((x, y, x + t - 1, y + t - 1), fill=(42, 30, 58)); n = len(words)
+        for i, w in enumerate(words):
+            d.text((x + t / 2, y + (.535 + (i - (n - 1) / 2) * .195) * t), w, font=f(.18), fill=cols[i] if i < len(cols) else (253, 253, 253), anchor="mm")
+        if kg: d.text((x + .97 * t, y + .87 * t), kg, font=f(.17), fill=(179, 179, 179), anchor="rm", stroke_width=1, stroke_fill=(15, 15, 15))
+    x = W // 2 - 4 * t; y = int(.64 * H); tile(x, y, ["Mourned", name.split()[0]], "4.4Kg", [(120, 160, 250)])      # another one in the bag
+    y = int(.93 * H); hx = x + int(5 * 1.03 * t); tile(x, y, ["Abyssal", "Specter", "Rod"], None)
+    tile(hx, y, list(tags) + name.split(), kg, cols)
+    if held: q = x if rod else hx; d.rectangle((q, y, q + t - 1, y + t - 1), outline=(255, 255, 255), width=1 + (H < 1300))
+    return np.asarray(im)[:, :, ::-1]
+
+@test
+def appraise_reads_the_slot_in_the_hand():
+    B = bag_shot
+    for H in (900, 1009, 1369):
+        r = appr_want([B(["Shiny", "Sparkling"], "Moonstone", H=H), B(["Albino"], "Moonstone", "3.1Kg", H=H), B([], "Moonstone", "1.9Kg", H=H), B(["Big", "Mourned"], "Moonstone", "2.7Kg", H=H), B([], "Moonstone", H=H)], ["Mourned"])
+        if r is None: return
+        eq((r[1], r[2]), (3, "got Mourned!"), H)
+    eq(appr_want([B(["Mourned"])], ["Mourned"])[1:], (0, "it already has Mourned!"))
+    eq(appr_want([B(), B(["Hexed"], kg="3.4Kg"), B(kg="4.6Kg")], ["Mourned"], count=2)[1:], (2, "done"), "the Mourned one in the bag isn't in the hand")
+
+@test
+def appraise_slot_never_clicks_blind():
+    B = bag_shot
+    for img in (B(held=False), B(rod=True)):
+        r = appr_want([img], ["Mourned"])
+        if r is None: return
+        assert r[1] == 0 and "can't see your fish" in r[2], r
+    for tags, dark in ((["Mourned"], 0), (["Shiny", "Mourned"], 1), (["Mourned", "Hexed"], 0)):
+        a, n, why = appr_want([B(kg="1.7Kg"), B(tags, dark=dark), B(kg="9.4Kg")], ["Mourned"]); assert n == 1 and why != "done", (tags, dark, n, why)
+    a, n, why = appr_want([B()], ["Mourned"]); eq(n, 3, why); assert "nothing changes" in why, why
+
+@test
+def appraise_squares_on_a_real_bag():
+    d = Path(os.environ.get("DEX_LABELS", "")) / "slot"
+    if not os.environ.get("DEX_LABELS"): print("   (no real pictures given: skipped)"); return
+    from PIL import Image; from autofisch.mutations import find
+    want = """Giant Naughty|Giant Albino|Giant Mythical|Giant Naughty|Big Naughty|Big Naughty|Big|Big Holly|Big
+Big|Glitched Big Nice|Big Nice|Big|Big|Big Northstar|Northstar|Negative|Naughty
+Nice|Holly|Squalled|Electric|Translucent|||Nice|
+|Naughty|Squalled|Sparkling Naughty|Naughty|Shiny Holly|Glitched Shiny Holly||Mythical"""
+    im = np.asarray(Image.open(d / "open.png").convert("RGB"))[:, :, ::-1]
+    for y, row in enumerate(want.splitlines()):
+        for x, tags in enumerate(row.split("|")):
+            l = A.read_square(im, (971 + int(x * 69.1), 1005 + int(y * 69.1), 67)); got = max(l.tags, key=l.tags.count, default="")
+            assert l.name == "snook" and l.weight and not l.hidden and bool(got) == bool(tags), (y, x, tags, l)
+            for t in tags.split():
+                if t in ("Naughty", "Mythical", "Albino", "Negative", "Electric", "Translucent", "Big", "Giant", "Northstar", "Shiny", "Sparkling"):
+                    assert t.lower() in got.lower(), (y, x, tags, l)
+    for f in ("open.png", "w19.png", "w23.png"):
+        l = A.read_slot(np.asarray(Image.open(d / f).convert("RGB"))[:, :, ::-1])
+        eq((l.name, set(l.tags), l.weight, l.hidden), ("snook", {"Giant Nice"}, "21.3Kg", False), f)
+
 @test
 def appraise_mutation_names():
     from autofisch import mutations as M

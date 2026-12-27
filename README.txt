@@ -73,8 +73,8 @@ Auto Angler (the Angler tab)
 Auto Appraise (Appraise Anywhere gamepass)
   Home > Auto Appraise. Open your inventory with the fish selected, then point out the
   Appraise button (and the Yes button if a pop-up asks) by pressing Set and hovering over it
-  for 3 seconds. Click the mutations you want: it reads the big label over your character and
-  stops as soon as the fish has one of them. Hold the fish and keep the bag open. It also stops
+  for 3 seconds. Click the mutations you want: it reads your fish in the hotbar and
+  stops as soon as the fish has one of them. Put the fish in a hotbar slot, hold it and open the bag. It also stops
   when it can't read the label, so it doesn't roll a good mutation away. Needs Windows' own text
   reader (English). Without mutations picked it can stop when a watch spot changes instead.
   Set how many appraisals at most; F7 stops it. Each appraisal costs C$.

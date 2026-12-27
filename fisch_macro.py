@@ -63,6 +63,7 @@ from autofisch.win32_utils import (
 APP_NAME = "Dexterity"
 VERSION = "1.3"
 AUTHOR = "elderclock"
+BETA_TESTERS = ("noe_mei", "w1se")       # shown on the Credits page
 
 BASE_DIR = Path(os.path.dirname(sys.executable if getattr(sys, "frozen", False)
                                 else os.path.abspath(__file__)))
@@ -1617,6 +1618,10 @@ class App:
         ctk.CTkLabel(box, text="Fisch Auto Fish", font=F(16), text_color=C["muted"]).pack(pady=(0, 24))
         ctk.CTkLabel(box, text="CREATED BY", font=F(10, "bold"), text_color=C["muted"]).pack()
         ctk.CTkLabel(box, text=AUTHOR, font=F(32, "bold"), text_color=C["text"]).pack(pady=(0, 24))
+        if BETA_TESTERS:
+            ctk.CTkLabel(box, text="BETA TESTERS", font=F(10, "bold"), text_color=C["muted"]).pack()
+            ctk.CTkLabel(box, text="  \u00b7  ".join(BETA_TESTERS), font=F(23, "bold"), text_color=C["text"],
+                         wraplength=560).pack(pady=(2, 24))
         ctk.CTkLabel(box, text=f"Version {VERSION}", text_color=C["muted"], font=F(11)).pack()
         ctk.CTkLabel(box, text=("Reel controller & special-rod engine: Auto-Fishing-Beta by Hafizhvito "
                                 "(MIT License)\ngithub.com/Hafizhvito/Auto-Fishing-Beta"),
@@ -1733,7 +1738,7 @@ class App:
         f.pack(fill="both", expand=True, padx=12, pady=12)
         ctk.CTkLabel(f, text="Auto Appraise  (Appraise Anywhere gamepass)", text_color=C["text"],
                      font=F(15, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
-        ctk.CTkLabel(f, text=("1. In Fisch, open your inventory and select the fish to appraise.\n"
+        ctk.CTkLabel(f, text=("1. In Fisch, put the fish in a hotbar slot, hold it and open the bag.\n"
                               "2. Press Set, then hover the mouse over that button in Roblox for 3 s.\n"
                               "3. Pick the mutations you want below: it stops when the fish gets one.\n"
                               "4. Press Start and keep the bag open. F7 stops it any time. Each appraisal costs C$."),
@@ -1820,11 +1825,14 @@ class App:
         r = self.row(f, "Seconds between appraisals", "raise it if appraisals get skipped")
         ctk.CTkEntry(r, textvariable=dv, width=70, fg_color=C["card2"], border_color=C["border"],
                      text_color=C["text"], font=F(12)).pack(side="right")
-        prog = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12))
+        prog = ctk.CTkLabel(f, text="", text_color=C["text"], font=F(12), wraplength=490, justify="left")
         btn = ctk.CTkButton(f, text="\u25B6  Start appraising", height=44, fg_color=C["accent"],
                             hover_color=C["accent_h"], text_color=C["accent_t"], font=F(14, "bold"))
 
+        ended = [""]                       # why the last run stopped
+
         def done(why):
+            ended[0] = why
             self.root.after(0, lambda: btn.winfo_exists() and btn.configure(text="\u25B6  Start appraising"))
 
         def toggle():
@@ -1846,6 +1854,7 @@ class App:
                 prog.configure(text="Count and seconds must be numbers.", text_color=C["red"])
                 return
             self.save()
+            ended[0] = ""
             self.appraiser = AutoAppraiser(tuple(cfg["appraise"]),
                                            tuple(cfg["confirm"]) if cfg.get("confirm") else None,
                                            tuple(cfg["watch"]) if cfg.get("watch") else None,
@@ -1861,9 +1870,13 @@ class App:
                 return
             a = self.appraiser
             if a is not None:
-                prog.configure(text=f"Appraised {a.done} / {a.count}" + ("" if a.running else "  - finished")
-                               + (f"   \u00b7   {a.last_seen}" if getattr(a, "last_seen", "") else ""),
-                               text_color=C["text"])
+                seen, why = getattr(a, "last_seen", ""), ended[0]
+                looking = a.running and not a.done and not seen and cfg["wanted"]
+                fine = a.running or why in ("", "done", "stopped") or why.startswith(("got ", "it already has "))
+                prog.configure(text=f"Appraised {a.done} / {a.count}"
+                               + ("  - looking at your fish..." if looking else "" if a.running
+                                  else f"  - {why or 'finished'}") + (f"   \u00b7   {seen}" if seen else ""),
+                               text_color=C["text"] if fine else C["red"])
             w.after(300, tick)
         btn.configure(command=toggle)
         btn.pack(fill="x", padx=10, pady=(12, 4))

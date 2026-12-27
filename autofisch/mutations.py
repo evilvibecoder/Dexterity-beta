@@ -61,7 +61,7 @@ Smurf, Snowy, Solar, Solarblaze, Soulless, Soultorn, Soultouched, Sour, Sovereig
 Splashed, Stardust, Starshell, Stone, Stormy, Strawberry, Studded, Sunken, Sunlit, Supersonic,
 Surreal, Tainted, Tentacle Surge, Terra, Terro, Tidal, Tiki, Tormented, Toxic, Tryhard, Umbra,
 Unlucky, Upside Down, Veilfallen, Venomous, Verdant, Vitalic, Wicked, Wisp, Withered, Wrath, Yellow,
-Zeus's Infliction, Zeus's Storm""".replace("\n", " ").strip().split(", "))
+Zeus's Infliction, Zeus's Storm, Northstar, Northstarry, Holly, Squalled, Alpha, Angelic""".replace("\n", " ").strip().split(", "))
 KNOWN = tuple(n for g in (MUTATIONS, EVENT_MUTATIONS, ATTRIBUTES) for n, _ in g) + OTHERS
 
 _LOOKS = str.maketrans({"0": "o", "1": "l", "i": "l", "j": "l", "5": "s", "8": "b", "6": "g", "9": "g"})
