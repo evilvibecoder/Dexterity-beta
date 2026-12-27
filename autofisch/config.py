@@ -54,7 +54,7 @@ class AppConfig:
     fish_vel_weight: float = 0.65
     deadband: float = 0.008
     edge_snap_ratio: float = 0.45
-    reel_clicks: str = "smooth"            # "smooth" = as few clicks as needed, "spam" = quick clicks all the time
+    reel_clicks: str = "spam"              # "spam" = quick clicks all the time, "smooth" = as few as needed
 
     # Anti-Perfect Catch: intentionally slip outside bar briefly once per catch
     avoid_perfect_catch: bool = False
@@ -68,6 +68,9 @@ class AppConfig:
     # [FischMacro] Perfect cast: watch the cast meter and release at the top
     perfect_cast: bool = False
     perfect_cast_target: float = 0.93      # meter fill (0..1) to release at, latency-compensated
+
+    # [Dexterity] Quick cast: just a tap instead of holding (perfect cast goes first if both are on)
+    quick_cast: bool = False
 
     # [FischMacro] Auto-equip through the Equipment Bag (key 2 -> search -> Equip)
     auto_equip: bool = False

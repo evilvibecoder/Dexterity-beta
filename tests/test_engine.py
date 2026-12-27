@@ -102,7 +102,7 @@ def lost_message():
 
 # ---------------------------------------------------------------------------------- 2. shake
 def _mode(mode, key="\\", **kw):
-    s = quick(needs_nav=(mode == "navigation"), **kw)
+    s = quick(needs_nav=(mode == "navigation"), cooldown=0.2, **kw)   # the live game takes a cast right after a catch
     r = Rig(s, auto_shake_mode=mode, shake_nav_key=key)
     assert r.run(fish(3), vmax=80), f"stuck: {r.tel}"
     eq((r.tel.catches, s.casts), (3, 3), "catches, casts")
@@ -497,10 +497,11 @@ def perfect_cast_meter():
 
 @test
 def quick_recast_without_perfect_cast():
-    """Perfect cast off: cast again as soon as the game allows it after a catch."""
+    """Perfect cast off: cast again right after a catch, meter seen or not. A game that ignores such
+    early clicks gets the normal wait back after two of them."""
     out = []
-    for cooldown in (0.3, 0.9, 1.4):
-        s = quick(meter=True)
+    for cooldown, meter in ((0.2, True), (0.2, False), (0.9, True), (0.9, False)):
+        s = quick(meter=meter)
         s.cooldown = cooldown
         r = Rig(s, perfect_cast=False)
         ends, gaps, last = [], [], ["idle"]
@@ -513,12 +514,41 @@ def quick_recast_without_perfect_cast():
                     gaps.append(t - ends[-1])
                 last[0] = s.phase
         s.hooks.append(hook)
-        assert r.run(fish(11), vmax=200), (cooldown, r.tel)
-        eq((s.casts, r.tel.lost), (11, 0), f"casts, lost with cooldown {cooldown}")
-        settled = sum(gaps[-3:]) / 3
-        assert settled < cooldown + 0.35 and max(gaps) < 4.0, (cooldown, gaps)
-        out.append(f"{cooldown} -> {settled:.2f} s")
+        assert r.run(fish(7), vmax=120), (cooldown, r.tel)
+        eq((s.casts, r.tel.lost), (7, 0), f"casts, lost with cooldown {cooldown}")
+        slow = [g for g in gaps if g > 1.8]
+        assert len(slow) == (0 if cooldown < 0.5 else 2) and max(gaps) < 7, (cooldown, gaps)
+        assert max(gaps[-3:]) < (0.45 if cooldown < 0.5 else 1.8), (cooldown, gaps)
+        out.append(f"{cooldown} -> {gaps[-1]:.2f} s")
     return ", ".join(out)
+
+
+@test
+def quick_cast_taps():
+    """Quick cast: a short tap, right after the catch. Taps the game ignores get longer."""
+    out = []
+    for need in (0.0, 0.25):
+        s = quick()
+        s.cooldown = 0.2
+        r = Rig(s, perfect_cast=False, quick_cast=True, recast_delay_sec=1.25)
+        up, orig, tries = [], s.on_mouse, []
+
+        def mouse(flags, dx, dy, data):
+            if flags & W.MOUSEEVENTF_LEFTDOWN and s.phase == "idle":
+                up.append(s.clock.t)
+            if flags & W.MOUSEEVENTF_LEFTUP and s.phase == "charge":
+                held = s.clock.t - s.phase_t
+                tries.append(held)
+                if held < need:
+                    s.go("idle"); s.phase_t -= 9; s.lmb = False
+                    return
+            orig(flags, dx, dy, data)
+        s.on_mouse = mouse
+        assert r.run(fish(5), vmax=90), (need, r.tel)
+        eq((s.casts, r.tel.lost), (5, 0), "casts, lost")
+        assert max(tries) < 0.32 and len(tries) == (5 if not need else 6), tries
+        out.append(" ".join(f"{t:.2f}" for t in tries))
+    return " | ".join(out)
 
 
 @test

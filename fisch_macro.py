@@ -794,6 +794,16 @@ class App:
             self.cfg.auto_equip = True
             self.ui["preset_equip"] = True
 
+    def set_perfect(self, on):
+        self.cfg.perfect_cast = bool(on)
+        if on:
+            self.cfg.quick_cast = False                 # one or the other
+
+    def set_quick(self, on):
+        self.cfg.quick_cast = bool(on)
+        if on:
+            self.cfg.perfect_cast = False
+
     def make_bot(self):
         if self.cfg.detector_mode in FISCH_ENGINE_MODES:
             return FischEngine(self.cfg, DEBUG_DIR if self.ui.get("debug") else None)
@@ -1221,37 +1231,11 @@ class App:
                               self.set_rod, width=fw)
         self.rod_sel.set(PROFILE_LABEL[self.cfg.detector_mode])
         self.rod_sel.pack(side="left")
-        pcv = tk.BooleanVar(value=bool(self.cfg.perfect_cast))
-
-        def pc_cb():
-            self.cfg.perfect_cast = pcv.get()
-            self.save()
-            self.sync_switches()
-            self.log("Perfect cast " + ("on" if pcv.get() else "off"))
-        self.switch_widget(qr, "Perfect cast", pcv, pc_cb).pack(side="right")
-        aev = tk.BooleanVar(value=bool(self.cfg.auto_equip))
-
-        def ae_cb():
-            self.set_auto_equip(aev.get())
-            self.save()
-            self.sync_switches()
-            self.log("Auto-equip " + ("on" if aev.get() else "off"))
-        self.switch_widget(qr, "Auto-equip", aev, ae_cb).pack(side="right", padx=(0, 14))
-        lpv = tk.BooleanVar(value=bool(self.cfg.low_perf))
-
-        def lp_cb():
-            self.cfg.low_perf = lpv.get()
-            self.save()
-            self.sync_switches()
-            self.log("Low-end PC mode " + ("on: lighter scanning, no animations, no debug files"
-                                          if lpv.get() else "off") + (" (applies on next start)" if self.bot.is_running else ""))
-        self.switch_widget(qr, "Low-end PC", lpv, lp_cb).pack(side="right", padx=(0, 14))
-        self.switch_vars += [(pcv, lambda: self.cfg.perfect_cast), (aev, lambda: self.cfg.auto_equip),
-                             (lpv, lambda: self.cfg.low_perf)]
-        er = ctk.CTkFrame(quick, fg_color="transparent")
-        er.pack(fill="x", padx=16, pady=(0, 6))
-        ctk.CTkLabel(er, text="EQUIP", text_color=C["muted"], font=F(10, "bold"), width=46, anchor="w"
-                     ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(qr, text="Auto Appraise", width=126, height=32, fg_color=C["card2"],
+                      hover_color=C["card2_h"], text_color=C["text"], border_width=1,
+                      border_color=C["accent"], font=F(12, "bold"),
+                      command=self.open_appraise).pack(side="right")
+        ctk.CTkLabel(qr, text="EQUIP", text_color=C["muted"], font=F(10, "bold")).pack(side="left", padx=(14, 6))
         self.apply_equip_name(self.cfg.detector_mode, self.equip_name_for(self.cfg.detector_mode))
         self.equip_var = tk.StringVar(value=self.cfg.equip_rod)
         self._equip_sync = False
@@ -1262,15 +1246,38 @@ class App:
             self.apply_equip_name(self.cfg.detector_mode, self.equip_var.get().strip())
             self.save()
         self.equip_var.trace_add("write", on_equip)
-        ctk.CTkEntry(er, textvariable=self.equip_var, width=fw, height=32,
+        ctk.CTkEntry(qr, textvariable=self.equip_var, width=60, height=32,
                      corner_radius=max(6, C["radius"] - 4) if C["radius"] else 0, border_width=1, fg_color=C["card2"], border_color=C["border"],
-                     text_color=C["text"], font=F(12)).pack(side="left")
-        ctk.CTkLabel(er, text="rod for this preset (Auto-equip)",
-                     text_color=C["muted"], font=F(10)).pack(side="left", padx=(12, 0))
-        ctk.CTkButton(er, text="Auto Appraise", width=150, height=30, fg_color=C["card2"],
-                      hover_color=C["card2_h"], text_color=C["text"], border_width=1,
-                      border_color=C["accent"], font=F(12, "bold"),
-                      command=self.open_appraise).pack(side="right")
+                     text_color=C["text"], font=F(12)).pack(side="left", fill="x", expand=True, padx=(0, 10))
+        er = ctk.CTkFrame(quick, fg_color="transparent")
+        er.pack(fill="x", padx=16, pady=(4, 8))
+
+        def quick_switch(text, get, set_, log=None):
+            var = tk.BooleanVar(value=bool(get()))
+
+            def cb():
+                set_(var.get())
+                self.save()
+                self.sync_switches()
+                if log:
+                    self.log(log(var.get()))
+            sw = self.switch_widget(er, text, var, cb)
+            sw.pack(side="left")
+            self.switch_vars.append((var, get))
+            if text != "Low-end PC":
+                tk.Frame(er, bg=C["card"], width=1, height=1).pack(side="left", expand=True, before=sw)
+        for text, get, set_, log in (
+                ("Low-end PC", lambda: self.cfg.low_perf, lambda v: setattr(self.cfg, "low_perf", v),
+                 lambda on: "Low-end PC mode " + ("on: lighter scanning, no animations, no debug files" if on else "off")
+                 + (" (applies on next start)" if self.bot.is_running else "")),
+                ("Auto-equip", lambda: self.cfg.auto_equip, self.set_auto_equip,
+                 lambda on: "Auto-equip " + ("on" if on else "off")),
+                ("Perfect cast", lambda: self.cfg.perfect_cast, self.set_perfect,
+                 lambda on: "Perfect cast " + ("on" if on else "off")),
+                ("Quick cast", lambda: self.cfg.quick_cast, self.set_quick,
+                 lambda on: "Quick cast " + ("on: just taps to cast" if on else "off")),
+                ("Smooth reeling", lambda: self.cfg.reel_clicks == "smooth", self.set_smooth, None)):
+            quick_switch(text, get, set_, log)
         chips = ctk.CTkFrame(quick, fg_color="transparent")
         chips.pack(fill="x", padx=16, pady=(2, 12))
         self.chip = {}
@@ -1453,8 +1460,8 @@ class App:
         self.select(f, "Shake", list(SHAKE_MODES),
                     SHAKE_LABEL.get(self.cfg.auto_shake_mode, "Enter (recommended)"), self.set_shake,
                     sub="Enter just presses Enter - no UI navigation")
-        self.switch(f, "Spam click reeling", lambda: self.cfg.reel_clicks == "spam", self.set_spam,
-                    sub="Fast little clicks instead of smooth holds. Off = smooth (default)")
+        self.switch(f, "Smooth reeling", lambda: self.cfg.reel_clicks == "smooth", self.set_smooth,
+                    sub="The older way: long smooth holds. Off = quick little taps (default)")
         yield
         self.slider(f, "Max wait for a bite", "wait_timeout_sec", 4, 60, 56, lambda v: f"{v:.0f} s",
                     sub="Recasts after this long. Raise it for slow-lure rods.")
@@ -1514,7 +1521,7 @@ class App:
         yield
         self.header(f, "PERFECT CAST")
         self.switch(f, "Perfect cast", lambda: self.cfg.perfect_cast,
-                    lambda v: setattr(self.cfg, "perfect_cast", v),
+                    self.set_perfect,
                     sub="Holds the cast and lets go at the top of the power meter")
         self.slider(f, "Release point", "perfect_cast_target", 0.80, 0.99, 19, lambda v: f"{int(v * 100)}%",
                     sub="Lower it if casts land late, raise it if they land early")
@@ -1952,9 +1959,9 @@ class App:
             lbl.configure(text=fmt(getattr(self.cfg, attr)))
         self.save()
 
-    def set_spam(self, on):
-        self.cfg.reel_clicks = "spam" if on else "smooth"
-        self.log("Reeling: " + ("spam click" if on else "smooth"))
+    def set_smooth(self, on):
+        self.cfg.reel_clicks = "smooth" if on else "spam"
+        self.log("Reeling: " + ("smooth" if on else "quick taps"))
 
     def set_shake(self, label):
         self.cfg.auto_shake_mode = SHAKE_MODES[label]

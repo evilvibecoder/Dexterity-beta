@@ -748,10 +748,15 @@ def mutation_picker():
     check("no callback errors in the picker", len(ERRS) == n0, ERRS[n0:]); kill(app)
 
 @test
-def spam_click_switch_and_solid_window():
-    app = mk(); n0 = len(ERRS); check("smooth by default", app.cfg.reel_clicks == "smooth")
-    app.set_spam(True); app.save(); check("spam saved", json.loads(fm.SETTINGS.read_text())["reel_clicks"] == "spam")
-    app.set_spam(False); check("back to smooth", app.cfg.reel_clicks == "smooth"); pump(app, .5)
+def reel_and_cast_switches_and_solid_window():
+    app = mk(); n0 = len(ERRS); check("spam click by default", app.cfg.reel_clicks == "spam")
+    app.set_smooth(False); app.save(); check("spam saved", json.loads(fm.SETTINGS.read_text())["reel_clicks"] == "spam")
+    app.set_smooth(True); check("smooth can be picked in Tuning", app.cfg.reel_clicks == "smooth"); pump(app, .5)
+    sw = lambda n: [x for x in walk(app.pages["Home"]) if isinstance(x, fm.ctk.CTkSwitch) and x.cget("text") == n][0]
+    c = app.cfg; c.perfect_cast = True; app.sync_switches(); sw("Quick cast").toggle()
+    check("quick cast turns perfect cast off", c.quick_cast and not c.perfect_cast and not sw("Perfect cast").get() and sw("Quick cast").get())
+    sw("Perfect cast").toggle(); check("and the other way round", c.perfect_cast and not c.quick_cast and not sw("Quick cast").get())
+    sw("Smooth reeling").toggle(); check("smooth switch on Home", c.reel_clicks == "spam" and not sw("Smooth reeling").get(), c.reel_clicks)
     seen = []; real = app.root.update; app.root.update = lambda: (seen.append(float(app.root.attributes("-alpha"))), real())
     for _ in range(3): app.root.event_generate("<Map>"); pump(app, .2)      # brought back from the taskbar
     del app.root.update

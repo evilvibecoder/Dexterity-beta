@@ -349,7 +349,7 @@ class Control(unittest.TestCase):
                 self.assertIn(c.update(DetectionResult(), i * .02).hold_mouse, (True, False))
 
     def test_spam_follows_as_well_as_smooth(self):
-        self.assertEqual(AppConfig().reel_clicks, "smooth")
+        self.assertEqual(AppConfig().reel_clicks, "spam")
         for lag, dt, w in ((.05, 1 / 70, .25), (.05, 1 / 70, .10), (.08, 1 / 60, .14)):
             smooth, spam = (self.follow(lag, 0., dt, w, seeds=3, clicks=k) for k in ("smooth", "spam"))
             self.assertGreater(spam, smooth - .01, (lag, dt, w, smooth, spam))

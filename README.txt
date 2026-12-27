@@ -41,13 +41,16 @@ Auto-equip
 Perfect cast
   Holds the cast and lets go at the top of the power meter (any camera zoom).
   If no meter shows up it just casts normally. "Release point" in Tuning fine-tunes it.
-  Turned off, it casts again as soon as the game allows it after a catch: it waits a little
-  less each time until a cast is ignored, then stays just above that.
+  Turned off, it casts again right after a catch instead of waiting (Speed "Slow" keeps its wait).
 
-Spam click reeling (Tuning > General, off by default)
-  Fast little clicks instead of the smooth holds. Try it if the bar trails the fish, for
-  example with a small bar or a laggy game. Not used with the rods that have their own reel
-  on the beat (Lullaby).
+Quick cast (switch on Home)
+  Just taps to cast instead of holding, and casts again right after a catch. The line lands
+  close by, so stand right at the water. Turns Perfect cast off, and the other way round.
+
+Reeling
+  Quick little taps keep the bar on the fish. Smooth reeling (switch on Home) brings back the
+  older way: long smooth holds with fewer clicks. Rods with their own reel on the beat (Lullaby)
+  don't use either.
 
 Ease of use (Tuning > Ease of use)
   - Pause when you leave Roblox (off by default): lets go of the mouse while you use another window and

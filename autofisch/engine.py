@@ -80,40 +80,24 @@ LEMON_MODE = "rod:lemonade_serenade"
 
 
 class QuickRecast:
-    """How long to wait after a fish before casting again, without perfect cast. The game takes no
-    notice of clicks for a moment after a catch and how long differs, so wait a bit less every time
-    until a cast is ignored, then stay just above that."""
-    STEP = 0.15
+    """Without perfect cast: cast again the moment a fish is in. The live game takes that click; if
+    it ever doesn't (twice), go back to the normal wait for the rest of the session."""
 
     def __init__(self) -> None:
-        self.wait: Optional[float] = None
-        self.found = False                  # an ignored cast showed where the limit is
+        self.ignored = 0
         self.after_fish = False
-        self.tries = 0
 
-    def begin(self, normal: float) -> float:
-        if self.wait is None:
-            self.wait = max(0.0, float(normal))
-        self.after_fish, self.tries = True, 0
-        return self.wait
+    @property
+    def on(self) -> bool:
+        return self.ignored < 2
 
-    def result(self, went_out: bool) -> bool:
-        """After each cast. True = it was ignored, cast again at once."""
-        if not self.after_fish:
-            return False
-        if went_out:
-            self.after_fish = False
-            if self.tries == 0 and not self.found:
-                self.wait = max(0.0, self.wait - self.STEP)
-            return False
-        self.tries += 1
-        if self.tries == 1:
-            self.found = True
-            self.wait = min(1.5, self.wait + self.STEP)
-        if self.tries >= 3:                 # not that: leave it to the normal checks
-            self.after_fish = False
-            return False
-        return True
+    def wait(self, normal: float, tap: bool = False) -> float:
+        self.after_fish = True
+        return 0.0 if self.on and (tap or normal <= 0.9) else normal    # longer = the player's own choice
+
+    def tap(self) -> float:
+        """Shortest click that casts. Live: 0.15 s always did, 0.10 s now and then, 0.06 s never."""
+        return 0.18 + 0.10 * min(2, self.ignored)
 
 
 class FischEngine:
@@ -122,6 +106,7 @@ class FischEngine:
     CONFIRM_FRAMES = 4          # same track, same bar size, 4 frames in a row (no fake bites)
     LOST_AFTER = 0.65           # minigame must be gone this long before the reel counts as over
     NO_CAST_RETRY = 2.5          # s without meter, prompt or minigame = the game ignored the cast
+    NO_CAST_PLAIN = 5.0          # the same without perfect cast, where the meter is easily missed
     SHAKE_GONE_RECAST = 2.2      # s without a shake prompt after one was seen
     MAX_REEL = 90.0
 
@@ -449,7 +434,7 @@ class FischEngine:
         shake_pts = []
         meter_known = False                 # this rod shows a cast meter
         no_meter, line_out, cast_retries = False, False, 0
-        quick = QuickRecast()               # without perfect cast: how soon after a fish
+        quick = QuickRecast()               # without perfect cast
         confirm_key = None
         equip_check_t = 0.0
         need_equip = False
@@ -573,22 +558,13 @@ class FischEngine:
                     if self._stop.is_set():
                         break
                 else:
-                    seen = self._plain_cast_hold(sct, rect, meter_known)
+                    tap = bool(getattr(cfg, "quick_cast", False))
+                    seen = self._plain_cast_hold(sct, rect, quick.tap() if tap else cfg.cast_hold_sec)
                     if self._stop.is_set():
                         break
-                    ignored = meter_known and not seen
-                    meter_known = meter_known or seen
-                    if quick.result(not ignored):
-                        # too early after the fish, the game took no notice: again, right now
-                        self._hold(False)
-                        self._set(holding_mouse=False, message="Too early - casting again")
-                        if not self._sleep(0.05):
-                            break
-                        if not self._reel_showing(sct, rect):
-                            continue
-                    no_meter = ignored
-                    if seen:
-                        cast_retries = 0
+                    # the catch text can hide the meter, so not seeing it proves little
+                    no_meter = (quick.after_fish or tap) and quick.on and not seen
+                    quick.after_fish = False
                 self._hold(False)
                 self._set(holding_mouse=False)
                 if not self._sleep(cfg.post_cast_delay_sec):
@@ -604,8 +580,9 @@ class FischEngine:
             # ------------------------------------------------ RECAST DELAY
             if state == BotState.RECAST_DELAY:
                 self._set(state=state, message=recast_msg)
-                fast = not cfg.perfect_cast and meter_known
-                if not self._sleep(quick.begin(cfg.recast_delay_sec) if fast else cfg.recast_delay_sec):
+                wait = cfg.recast_delay_sec if cfg.perfect_cast else quick.wait(
+                    cfg.recast_delay_sec, bool(getattr(cfg, "quick_cast", False)))
+                if not self._sleep(wait):
                     break
                 state, state_t = BotState.CASTING, time.perf_counter()
                 # some rods hook the next fish by themselves: reel it, there is nothing to cast
@@ -804,6 +781,7 @@ class FischEngine:
                     squeeze.reset()
                     beat.reset()
                     dry_casts = 0
+                    cast_retries = 0
                     loose_hits = 0
                     strict_w = float(det.bar_width) if det.bar_width is not None else None
                     if vision_loose is not None:
@@ -869,8 +847,11 @@ class FischEngine:
 
                 # right after a catch the game sometimes ignores the cast: don't sit out the timeout
                 if no_meter and not line_out and mode in ("enter", "navigation", "click") \
-                        and cast_retries < 2 and elapsed >= self.NO_CAST_RETRY and not vr.present:
+                        and cast_retries < 2 and not vr.present \
+                        and elapsed >= (self.NO_CAST_RETRY if cfg.perfect_cast else self.NO_CAST_PLAIN):
                     self._exit_nav()
+                    if not cfg.perfect_cast:
+                        quick.ignored += 1
                     cast_retries += 1
                     no_meter = False
                     self._set(message="That cast didn't go out - casting again")
@@ -898,8 +879,8 @@ class FischEngine:
                 lost_after = self.LOST_AFTER
                 if progress is not None and 0.35 <= progress < 0.95:
                     lost_after = 1.4                  # mid-reel: a flash, not the end
-                elif progress is not None and progress >= 0.95 and not cfg.perfect_cast:
-                    lost_after = 0.35                 # full bar and gone: caught, on to the next cast
+                elif progress is not None and progress >= 0.95 and not cfg.perfect_cast and quick.on:
+                    lost_after = 0.25                 # full bar and gone: caught, on to the next cast
                 if gone >= lost_after or now - reel_start > self.MAX_REEL:
                     self._hold(False)
                     dur = last_seen - reel_start
@@ -1003,6 +984,8 @@ class FischEngine:
                     if lemon and squeeze.update(det, now, vr.present) and not hold:
                         hold = True                       # gathering lemons
                         ctrl.force_hold(now)
+                    if not vr.present and progress is not None and progress >= 0.95:
+                        hold = hold and self._mouse_is_down   # just caught: a new click would cast
                     self._hold(hold)
                     # swallowed-click watchdog
                     if vr.present and det.bar_center is not None and not lull:
@@ -1284,28 +1267,24 @@ class FischEngine:
             return False
         return max(abs(a - b) for a, b in zip(*seen)) <= 4
 
-    def _plain_cast_hold(self, sct, rect, wait_for_meter: bool) -> bool:
-        """Mouse is already down. Hold for the set time; True when the cast meter was seen, so the
-        game took the click. wait_for_meter: it shows up late, hold on a little for it."""
+    def _plain_cast_hold(self, sct, rect, hold: float) -> bool:
+        """Mouse is already down. Hold for `hold` s; True when the cast meter was seen, so the
+        game surely took the click."""
         rx, ry, rw, rh = rect
         mx, my, mw, mh = CastMeter.region(rw, rh)
         t0 = time.perf_counter()
-        hold = float(self.config.cast_hold_sec)
-        end = max(hold, 0.95) if wait_for_meter else hold
         seen = False
         while not self._stop.is_set():
-            el = time.perf_counter() - t0
-            if el >= (hold if seen else end):
+            left = hold - (time.perf_counter() - t0)
+            if left <= 0:
                 break
-            if seen or el < 0.10:
-                self._sleep(max(0.005, min(0.05, hold - el)))
+            if seen or left < 0.13 or hold - left < 0.10:       # a look takes ~0.1 s
+                self._sleep(min(left, 0.05))
                 continue
             try:
                 seen = CastMeter().find(self._grab(sct, rx + mx, ry + my, mw, mh), rh) is not None
             except Exception:
                 seen = False
-            if not seen:
-                self._sleep(0.02)
         return seen
 
     def _perfect_cast_hold(self, sct, rect) -> Optional[float]:
