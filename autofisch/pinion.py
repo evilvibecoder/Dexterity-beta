@@ -48,7 +48,8 @@ class PinionVision:
         self._rows = None          # last track rows (in full-capture coordinates)
         self._fails = 0
         self._at = None            # rows of this reel, also kept while the bar can't be read
-        self._width = 0.0          # bar size last read
+        self._width = 0.0          # bar size, once read twice in a row
+        self._last_w = 0.0
 
     def lock_band(self, client_h: int, with_notes: bool = True):
         """Rows of the full capture worth grabbing once the track is known (None = grab all)."""
@@ -161,14 +162,17 @@ class PinionVision:
             out = self._by_outline(img, client_w, client_h, region_x, row_off)
             if out is not None and (not res.present or out[0].det.bar_width > 1.15 * d.bar_width):
                 res, notes = out
-            elif res.present and d.bar_width < 0.6 * self._width:
+            elif res.present and d.bar_width < 0.6 * self._width and self._fails < 3:
                 res.present = False                        # bars don't halve at once: a piece of it in the glow
                 res.reason = "half a bar"
         if res.present and res.track_rows is not None:
             self._rows = (res.track_rows[0] + row_off, res.track_rows[1] + row_off)
             self._fails = 0
             self._at = self._rows
-            self._width = res.det.bar_width
+            w = res.det.bar_width
+            if abs(w - self._last_w) <= 0.03:              # one odd look (fading in) doesn't count
+                self._width = w
+            self._last_w = w
         else:
             self._fails += 1
             if self._fails >= 8:
