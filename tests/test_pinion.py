@@ -40,6 +40,24 @@ def render(W,H,fish,bl,br,notes=(),bg=(40,45,70),glow=None,patches=(),bird=True,
         im=np.clip(im+np.random.default_rng(seed).normal(0,noise,im.shape).astype(np.float32),0,255).astype(np.uint8)
     sx,sy,sw,sh=PinionVision.search_region(W,H)
     return im[sy:sy+sh,sx:sx+sw],t0-sy,t1-sy
+# the bar while the fish is outside it, as measured in a recording: (scene, inside, upper line, lower line)
+OFF = {"dark": ((131, 126, 155), (162, 124, 162), (204, 203, 243), (192, 246, 251)),
+       "glow": ((167, 169, 200), (186, 188, 219), (205, 208, 246), (196, 230, 249)),
+       "miss": ((166, 86, 112), (185, 62, 88), (201, 110, 140), (192, 130, 145))}
+def render_off(W,H,fish,bl,br,look_="dark",notes=(),ty=.835):
+    """The same reel with the fish outside the bar: dark, see-through, only its outline is bright."""
+    scene,inside,up,lo=OFF[look_]
+    im,t0,t1=render(W,H,fish,0,0,notes,noise=0,ty=ty); sx,sy,_,_=PinionVision.search_region(W,H)
+    a=int(W/2-.202*W)-sx; sp=int(W/2+.202*W)-sx-a; p=int(round(.0055*H)); t=max(2,int(round(.003*H))); c=int(.004*H)
+    x0,x1=a+int(bl*sp),a+int(br*sp); y0,y1=t0-p,t1+p; m=int(.012*H)
+    old=im[t0-int(.05*H):t1+int(.05*H)]; old[(old==(40,45,70)).all(axis=2)]=scene          # snow behind it
+    e=im[y0-m:y1+m,a:a+4]; e[(e==(200,205,235)).all(axis=2)|(e==(120,235,255)).all(axis=2)]=scene     # (its bar of no size)
+    im[t0:t1+1,a:a+max(3,int(.01*sp))]=(176,168,205)
+    f=im[:,(q:=a+int(fish*sp))-3:q+4].copy()
+    im[y0:y1+1,x0:x1+1]=inside
+    im[y0-t//2:y0-t//2+t,x0+c:x1+1-c]=up; im[y1-t//2:y1-t//2+t,x0+c:x1+1-c]=lo
+    im[:,q-3:q+4]=f
+    return im,t0,t1
 def look(im,W,H,v=None):
     v=v or PinionVision(); sx,sy,sw,sh=PinionVision.search_region(W,H)
     r,n=v.analyze(im,W,H,sx); return v,r,n
@@ -99,6 +117,35 @@ def test_track_glow_on_bright_snow():
                 v, r, n = look(im, W, H)
                 assert r.present, (W, H, k, fish, r.reason, r.track_rows)
                 assert abs(r.det.fish_x - fish) < .01 and abs(r.det.bar_left - bl) < .02 and abs(r.det.bar_right - br) < .02, (W, H, k, r.det)
+
+
+def test_bar_without_the_fish():
+    """Seen live: the bar goes dark once the fish leaves it, and the whole reel was lost."""
+    for W, H in RES:
+        for kind in OFF:
+            for fish, bl, br in ((.92, .2, .5), (.6, .02, .3), (.1, .55, .85), (.3, .7, .99)):
+                v = look(render(W, H, .5, .35, .65)[0], W, H)[0]        # the reel was read before
+                for _ in range(9 if W == 1280 else 1):          # (the place is forgotten after 8 misses)
+                    v, r, n = look(render_off(W, H, fish, bl, br, kind, [(.4, .3)])[0], W, H, v)
+                    d = r.det
+                    assert r.present, (W, H, kind, fish, r.reason)
+                    assert max(abs(d.fish_x - fish), abs(d.bar_left - bl), abs(d.bar_right - br)) < .02, (W, H, kind, fish, d)
+                    assert near(n, [(.4, .3)]), (W, H, kind, n)
+                    assert v.lock_band(H) is not None
+
+
+def test_no_reel_no_outline():
+    """Bright lines without the fish's marker are no reel."""
+    rng = np.random.default_rng(3)
+    for W, H in RES[::2]:
+        for i in range(12):
+            im = render(W, H, .5, .4, .6, bird=False, noise=0)[0]
+            im[:] = (120, 122, 128) if i % 2 else (40, 45, 70)
+            for _ in range(8):
+                y, x, w = int(rng.integers(im.shape[0] - 9)), int(rng.integers(im.shape[1] // 2)), int(rng.integers(60, im.shape[1] // 2))
+                im[y:y + 3, x:x + w] = (205, 205, 245)
+            _, r, _ = look(im, W, H)
+            assert not r.present, (W, H, i, r.det)
 
 
 def test_two_notes_partly_above_each_other():
@@ -270,7 +317,7 @@ class Game:
         rng=random.Random(seed); s.w,s.acc,s.lag,s.fall,s.dur=w,acc,lag,fall,dur
         s.t0=None; s.cmd=[(-1,False)]; s.c,s.v,s.t=.5,0.,0.; s.res=[]; s.fin=[]; s.notes=[];t=2.
         while t<dur-.3: s.notes.append((t,rng.uniform(.05,.95))); t+=spacing
-        s.ph=[rng.uniform(0,6) for _ in range(3)]; s.frame=None; s.fk=None; s.noteseen=0; s.lk=threading.Lock()
+        s.ph=[rng.uniform(0,6) for _ in range(3)]; s.frame=None; s.fk=None; s.noteseen=0; s.dark=False; s.lk=threading.Lock()
     def fish(s,t): return .5+.2*np.sin(.5*t+s.ph[0])+.12*np.sin(1.1*t+s.ph[1])
     def press(s,on): s.cmd.append((time.perf_counter()+s.lag,on))
     def step(s,now):
@@ -292,11 +339,12 @@ class Game:
         k=int(now*60)
         if k!=s.fk:
             s.fk=k; s.step(now)
-            s.frame=render(W,H,s.fish(s.t),s.c-s.w/2,s.c+s.w/2,[(x,(tl-s.t)*s.fall) for tl,x in s.notes if 0<(tl-s.t)*s.fall<.6],noise=0)[0]
+            f=s.fish(s.t); draw=render if abs(f-s.c)<=s.w/2 or not s.dark else render_off
+            s.frame=draw(W,H,f,s.c-s.w/2,s.c+s.w/2,notes=[(x,(tl-s.t)*s.fall) for tl,x in s.notes if 0<(tl-s.t)*s.fall<.6],**({"noise":0} if draw is render else {}))[0]
         sx,sy,sw,sh=E.PinionVision.search_region(W,H)
         return np.ascontiguousarray(s.frame[t-sy:t-sy+h,l-sx:l-sx+w])
-def play(seed=0,low=False,w=.3,dur=14.,spacing=1.4,fall=.55):
-    g=Game(seed,w,dur,spacing,fall)
+def play(seed=0,low=False,w=.3,dur=14.,spacing=1.4,fall=.55,dark=False):
+    g=Game(seed,w,dur,spacing,fall); g.dark=dark
     cfg=AppConfig(); cfg.detector_mode='pinion'; cfg.low_perf=low; cfg.auto_shake_mode='off'; cfg.cast_hold_sec=.05; cfg.max_catches=1; cfg.target_fps=100
     e=E.FischEngine(cfg)
     E.find_roblox_client_rect=lambda:(0,0,W,H); E.ensure_roblox_cast_ready=lambda r:None
@@ -313,6 +361,12 @@ def test_engine_tracks_notes():
     assert r["tc"] + r["tm"] >= r["notes"] - 1 > 0, r
 
 
+def test_engine_goes_on_with_a_dark_bar():
+    r = play(1, dur=9, dark=True)
+    print("      engine, dark bar:", r)
+    assert r["tc"] + r["tm"] >= r["notes"] - 1 > 0 and r["caught"] >= r["notes"] / 2, r
+
+
 def test_engine_low_perf_tracks_notes():
     r = play(1, low=True, dur=9)
     print("      engine low_perf:", r)
@@ -322,7 +376,7 @@ def test_engine_low_perf_tracks_notes():
 if __name__ == "__main__":
     bad = 0
     for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
+        if name.startswith("test_") and callable(fn) and (len(sys.argv) < 2 or any(a in name for a in sys.argv[1:])):
             t0 = time.time()
             try:
                 fn()

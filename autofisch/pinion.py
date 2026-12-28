@@ -26,6 +26,8 @@ from .detector import DetectionResult
 from .vision import (SEARCH_X0, SEARCH_X1, SEARCH_Y0, SEARCH_Y1, ReelVision, VisionResult)
 
 TRACK_H = 0.0305          # track height / client height (42 / 1369)
+OUTLINE_PAD = 0.0055      # the bar's outline runs this far above and below the track (client heights)
+OUTLINE_END = 0.004       # and this much of it is round corner at each end (client heights)
 TRACK_HALF_W = 0.202      # track half width / client width
 NOTE_BAND = 0.60          # how far above the track notes can be (client heights)
 NOTE_BLIND = 0.06         # notes can't be seen this close above the track (client heights)
@@ -45,6 +47,8 @@ class PinionVision:
     def reset(self) -> None:
         self._rows = None          # last track rows (in full-capture coordinates)
         self._fails = 0
+        self._at = None            # rows of this reel, also kept while the bar can't be read
+        self._width = 0.0          # bar size last read
 
     def lock_band(self, client_h: int, with_notes: bool = True):
         """Rows of the full capture worth grabbing once the track is known (None = grab all)."""
@@ -152,13 +156,24 @@ class PinionVision:
 
     def analyze(self, img: np.ndarray, client_w: int, client_h: int, region_x: int, row_off: int = 0):
         res, notes = self._analyze(img, client_w, client_h, region_x, row_off)
+        d = res.det
+        if not res.present or d.bar_width < 0.75 * self._width:
+            out = self._by_outline(img, client_w, client_h, region_x, row_off)
+            if out is not None and (not res.present or out[0].det.bar_width > 1.15 * d.bar_width):
+                res, notes = out
+            elif res.present and d.bar_width < 0.6 * self._width:
+                res.present = False                        # bars don't halve at once: a piece of it in the glow
+                res.reason = "half a bar"
         if res.present and res.track_rows is not None:
             self._rows = (res.track_rows[0] + row_off, res.track_rows[1] + row_off)
             self._fails = 0
+            self._at = self._rows
+            self._width = res.det.bar_width
         else:
             self._fails += 1
             if self._fails >= 8:
                 self._rows = None
+                self._width = 0.0
         return res, notes
 
     def notes_band(self, client_h: int):
@@ -205,6 +220,81 @@ class PinionVision:
                                   max(0.0, (ty0 - bottom) / client_h)))
         return notes
 
+    @staticmethod
+    def _vivid(block):
+        blk = block.astype(np.int16)
+        bb = blk[..., 2]
+        return ((bb >= 230) & (bb - blk.min(axis=2) >= 45)).mean(axis=0)
+
+    @staticmethod
+    def _tightest(above, below, cand, n, span):
+        groups = _groups(np.isin(np.arange(n), cand), 3)
+        g = max(groups, key=lambda t: (above[t[0]:t[1]].sum() + below[t[0]:t[1]].sum()))
+        return ((g[0] + g[1] - 1) / 2.0) / span if g[1] - g[0] <= 0.03 * span else None
+
+    def _by_outline(self, img, client_w, client_h, region_x, row_off=0):
+        """The bar goes dark and see-through as soon as the fish is outside it, glows when it
+        catches a note and flashes red when it misses one. Its thin outline stays through all of
+        that: two bright lines, one bar height apart, with the same ends."""
+        H, W = img.shape[:2]
+        cx = int(client_w / 2 - region_x)
+        a, b = int(cx - 0.202 * client_w), int(cx + 0.202 * client_w)
+        if a < 0 or b >= W:
+            return None
+        span = float(b - a)
+        k = max(2, int(round(0.005 * client_h)))           # clear of the line, on both sides of it
+        pad = OUTLINE_PAD * client_h                       # line -> edge of the track
+        if self._at is not None:                           # a reel stays where it is
+            y0, y1 = self._at[0] - row_off - int(pad) - k - 4, self._at[1] - row_off + int(pad) + k + 5
+        else:
+            y0, y1 = int((SEARCH_Y0 - PIN_Y0) * client_h) - 4 - row_off, H
+        y0, y1 = max(0, y0), min(H, y1)
+        want = (TRACK_H + 2 * OUTLINE_PAD) * client_h
+        if y1 - y0 < want + 2 * k:
+            return None
+        lum = img[y0:y1, a:b + 1:2, :3].astype(np.int16).sum(axis=2)
+        mid = lum[k:-k]
+        step = 45 if self._at is None else 24              # the glow of a caught note makes it fainter
+        line = (mid - lum[:-2 * k] >= step) & (mid - lum[2 * k:] >= step) & (mid >= 330)
+        busy = np.flatnonzero(line.sum(axis=1) >= 0.05 * line.shape[1])
+        gap = max(3, int(0.03 * span / 2))                 # the marker may cross the bar
+        best = None
+        for t in busy:
+            for u in busy[(busy >= t + 0.90 * want) & (busy <= t + 1.12 * want)]:
+                both = line[t] & line[u]
+                for g0, g1 in _groups(both, gap):
+                    n = g1 - g0
+                    if 0.05 * span <= 2 * n <= 0.85 * span and both[g0:g1].mean() >= 0.8:
+                        sc = both[g0:g1].sum() + 1e-4 * float((mid[t, g0:g1] + mid[u, g0:g1]).mean())
+                        if best is None or sc > best[0]:
+                            best = (sc, int(t), int(u), g0, g1)
+        if best is None:
+            return None
+        _, t, u, g0, g1 = best
+        ty0, ty1 = int(round(y0 + k + t + pad)), int(round(y0 + k + u - pad))
+        th = ty1 - ty0 + 1
+        o1, o2 = max(2, int(0.25 * th)), max(4, int(0.6 * th))
+        if ty0 - o2 < 0 or ty1 + o2 >= H:
+            return None
+        above = self._vivid(img[ty0 - o2:ty0 - o1, a:b + 1])
+        below = self._vivid(img[ty1 + o1:ty1 + o2, a:b + 1])
+        cand = np.flatnonzero(((above >= 0.5) & (below >= 0.25)) | ((above >= 0.25) & (below >= 0.5)))
+        fish = self._tightest(above, below, cand, b - a + 1, span) if cand.size else None
+        if fish is None:
+            return None
+        res = VisionResult()
+        res.track_rows, res.track_cols, res.present = (ty0, ty1), (a, b), True
+        end = OUTLINE_END * client_h / span                # the round corners aren't in the lines
+        d = res.det
+        d.active = d.fish_detected = d.bar_detected = True
+        d.fish_x, d.fish_confidence = float(fish), 1.0
+        d.bar_left, d.bar_right = max(0.0, 2 * g0 / span - end), min(1.0, 2 * g1 / span + end)
+        d.bar_center, d.bar_width = (d.bar_left + d.bar_right) / 2.0, d.bar_right - d.bar_left
+        self._geom = (ty0 + row_off, a, b, span, fish)
+        n_top, n_bot = max(0, ty0 - int(NOTE_BAND * client_h)), max(0, ty0 - int(0.05 * client_h))
+        notes = self._scan_notes(img[n_top:n_bot], n_top, ty0, a, b, span, fish, client_h) if n_bot > n_top else []
+        return res, notes
+
     def _analyze(self, img: np.ndarray, client_w: int, client_h: int, region_x: int, row_off: int = 0):
         res = VisionResult()
         notes: List[Tuple[float, float]] = []
@@ -242,21 +332,12 @@ class PinionVision:
         if ty0 - o2 < 0 or ty1 + o2 >= H:
             res.reason = "track at edge"
             return res, notes
-        def vivid(block):
-            blk = block.astype(np.int16)
-            bb = blk[..., 2]
-            mn = blk.min(axis=2)
-            return ((bb >= 230) & (bb - mn >= 45)).mean(axis=0)
-        above = vivid(img[ty0 - o2:ty0 - o1, a:b + 1])
-        below = vivid(img[ty1 + o1:ty1 + o2, a:b + 1])
+        above = self._vivid(img[ty0 - o2:ty0 - o1, a:b + 1])
+        below = self._vivid(img[ty1 + o1:ty1 + o2, a:b + 1])
         cand = np.flatnonzero(((above >= 0.5) & (below >= 0.25)) | ((above >= 0.25) & (below >= 0.5)))
         fish = None
         if cand.size:
-            # take the tightest cluster
-            groups = _groups(np.isin(np.arange(b - a + 1), cand), 3)
-            g = max(groups, key=lambda t: (above[t[0]:t[1]].sum() + below[t[0]:t[1]].sum()))
-            if g[1] - g[0] <= 0.03 * span:
-                fish = ((g[0] + g[1] - 1) / 2.0) / span
+            fish = self._tightest(above, below, cand, b - a + 1, span)
         # ---- bar: bright just outside the track's top and bottom edges
         def bright_row(y, y_bg):
             r = img[y, a:b + 1].astype(np.int16)
