@@ -37,6 +37,7 @@ if IS_WIN:
     from autofisch.win32_utils import enable_dpi_awareness
     enable_dpi_awareness()                      # before any window is created
 
+import _tkinter
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -664,6 +665,24 @@ class Select(ctk.CTkFrame):
             Select._open = None
 
 
+def keep_drawn(frame, alpha=255):
+    """Let Windows keep this frame's finished picture (a layered child window), so bringing it into
+    view shows it at once instead of drawing its controls one after another.
+    With alpha 0 it is drawn unseen, on top of what is there. False when that isn't possible."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        u, h = ctypes.windll.user32, ctypes.c_void_p(frame.winfo_id())
+        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x80000)        # WS_EX_LAYERED
+        if u.SetLayeredWindowAttributes(h, 0, alpha, 2):                    # LWA_ALPHA
+            return True
+        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) & ~0x80000)       # drawn the usual way
+    except Exception:
+        pass
+    return False
+
+
 class Pages(dict):
     """The pages by name. Each one is built the first time it is needed.
     A builder that yields can also be built piece by piece (step), without freezing the window."""
@@ -995,6 +1014,7 @@ class App:
         fl = C["flavor"]
 
         side = ctk.CTkFrame(root, fg_color=C["card"], corner_radius=0, width=214, border_width=0)
+        self.unseen = [w for w in (side,) if self.rebuilding and keep_drawn(w, 0)]
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
         if fl.get("traffic"):
@@ -1060,6 +1080,8 @@ class App:
                      text_color=C["muted"], font=F(10)).pack(anchor="w")
 
         self.content = ctk.CTkFrame(root, fg_color=C["bg"], corner_radius=0)
+        if self.rebuilding and keep_drawn(self.content, 0):
+            self.unseen.append(self.content)
         self.content.grid(row=0, column=1, sticky="nsew")
         self.logbox = self.check_lbl = self.report_box = None      # made with their pages
         self._viz_key = None
@@ -1070,6 +1092,8 @@ class App:
                            {"Home": self.build_home, "Angler": self.build_angler, "Setup": self.build_setup,
                             "Keybinds": self.build_keys, "Tuning": self.build_tuning,
                             "Log": self.build_log, "Credits": self.build_credits})
+        for p in self.pages.values():
+            keep_drawn(p)
         self.pages["Home"]
         self.build_hud()
         self._shown = {}
@@ -2402,29 +2426,65 @@ class App:
             pass
 
     def rebuild(self):
+        if self.rebuilding:                          # picked another one while this one is drawn
+            self.root.after(50, self.rebuild)
+            return
         self.rebuilding = True
+        try:
+            self._rebuild()
+        finally:
+            self.rebuilding = False
+
+    def _draw_unseen(self, longest=0.6):
+        """Draw the new look while the old one is still in view: only drawing, no timers or keys."""
+        end = time.perf_counter() + longest
+        self.root.update_idletasks()
+        while time.perf_counter() < end and self.root.tk.dooneevent(
+                _tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT):
+            pass
+
+    def _title_bar(self):
+        """Dark or light title bar, like the theme."""
+        if IS_WIN:
+            try:
+                import ctypes
+                h, on = ctypes.windll.user32.GetParent(self.root.winfo_id()), ctypes.c_int(C["mode"] == "dark")
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(h), 20, ctypes.byref(on), 4)
+            except Exception:
+                pass
+
+    def _rebuild(self):
         if Select._open is not None:
             Select._open.close()
         apply_theme(self.ui["theme"])
-        self.root.configure(fg_color=C["bg"])
         try:
             self.hud.destroy()
         except Exception:
             pass
-        flips = ctk.get_appearance_mode().lower() != C["mode"]
         old = []
         for w in self.root.winfo_children():
-            if w.winfo_manager() == "grid" and not flips:
-                w.grid_remove()                      # hide now, delete bit by bit later (it's slow)
-                old.append(w)
-            else:                                    # dark <-> light would recolour them all first
+            if w.winfo_manager() == "grid":
+                old.append(w)                        # stays in view until the new look is ready
+            else:
                 w.destroy()
+        if ctk.get_appearance_mode().lower() != C["mode"]:
+            calls = ctk.AppearanceModeTracker.callback_list      # don't recolour the old look first
+            calls[:] = [f for f in calls if getattr(f, "__self__", None) is self.root]
+            self.root._deactivate_windows_window_header_manipulation = True     # it hides the window for that
+            self._title_bar()
         ctk.set_appearance_mode(C["mode"])
         self.sliders = {}
         self.build()
+        if self.unseen:
+            self._tick_ui()                          # its numbers and texts too
+            self._draw_unseen()
+            for w in self.unseen:
+                keep_drawn(w)
+        self.root.configure(fg_color=C["bg"])
+        for w in old:
+            w.grid_remove()                          # deleted bit by bit later (it's slow)
         if old:
             self.root.after(60, lambda: self._sweep(self._parts(old)))
-        self.rebuilding = False
 
     # ----------------------------------------------------------------- run control
     def toggle(self):
