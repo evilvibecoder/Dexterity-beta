@@ -38,7 +38,9 @@ from .oppressor import OPP_MODE, Parry
 from .rodpresets import RESIZES
 from .requiem import PacedSteer
 from .skins import REQUIEM_MODE, SKINS, SkinVision
-from .fit import reel_rect
+from .fit import AutoScale, reel_rect
+from .catchtext import CatchJudge
+from .customrod import CUSTOM_MODE, CustomVision
 from .stellar import STELLAR_MODE, StellarVision, ZodiacWheel
 from .state_machine import BotState, BotTelemetry
 from .vision import SEARCH_Y0, ReelVision
@@ -46,6 +48,7 @@ from .waraxe import WAR_MODE, TwinReel
 from .castmeter import CastMeter
 from .steady import SteadyReel
 from .hotbar import band_region, equipped_slot
+from .totems import TotemRunner
 from .pinion import CLICK_LAG, NoteTracker, PinionVision
 from .win32_utils import (
     NAV_KEY_MAP,
@@ -139,6 +142,10 @@ class FischEngine:
         self._debug_saved = 0
         self._wait_saved = 0
         self._cast_saved = 0
+        self.judge = CatchJudge()               # was it really caught? see catchtext.py
+        self._scaler: Optional[AutoScale] = None
+        self._scales = 0
+        self.new_fit = None                     # auto scale found the reel elsewhere: for the window to save
 
     # ---------------------------------------------------------------- public API
     @property
@@ -189,6 +196,8 @@ class FischEngine:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._scaler is not None:
+            self._scaler.stop()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             if self._thread.is_alive():
@@ -208,6 +217,34 @@ class FischEngine:
         with self._lock:
             for k, v in kw.items():
                 setattr(self._telemetry, k, v)
+
+    def _count(self, change: Tuple[int, int]) -> int:
+        """Adds (caught, got away) to the totals; returns the catches."""
+        with self._lock:
+            self._telemetry.catches = max(0, self._telemetry.catches + change[0])
+            self._telemetry.lost = max(0, self._telemetry.lost + change[1])
+            return self._telemetry.catches
+
+    def _find_scale(self) -> None:
+        """A bite, but no reel: maybe this game shows it in another place or size. Look for it."""
+        if self._scales >= 5 or (self._scaler is not None and self._scaler.is_alive()):
+            return
+        self._scales += 1
+
+        def done(fit, _text):
+            if fit is None or self._stop.is_set() or self._telemetry.state == BotState.REELING:
+                return
+            fit = [] if fit[2:] == [0.0, 0.0, 1.0, 1.0] else fit
+            if fit != self.config.reel_fit:
+                self.config.reel_fit = self.new_fit = fit
+        self._scaler = AutoScale(find_roblox_client_rect, done, lambda _t: None, secs=60.0)
+        self._scaler.start()
+
+    @property
+    def _fitting(self) -> bool:
+        """Auto scale is looking at something that may be the reel right now: don't cast over it."""
+        s = self._scaler
+        return s is not None and s.is_alive() and s.close
 
     def _hold(self, on: bool) -> None:
         if on and not self._mouse_is_down:
@@ -420,6 +457,8 @@ class FischEngine:
             self._set(message=f"Error: {e}")
         finally:
             self._release_all()
+            self.judge.peek((0, 0, 0, 0), False)
+            self._count(self.judge.close())
             end_high_res_timer()
             self._set(state=BotState.STOPPED, holding_mouse=False)
 
@@ -429,7 +468,7 @@ class FischEngine:
         lemon = cfg.detector_mode == LEMON_MODE          # a reel of its own: see lemon.py
         vision = PinionVision() if pinion else self._new_vision()
         equip = bool(cfg.auto_equip)            # as it was at the start: switched later, it's for the next one
-        skinned = cfg.detector_mode in SKINS              # Fallen Divinity, Black Fairy: see skins.py
+        skinned = cfg.detector_mode in SKINS or cfg.detector_mode == CUSTOM_MODE              # Fallen Divinity, Black Fairy: see skins.py
         parry = Parry() if cfg.detector_mode == OPP_MODE else None      # The Oppressor's balls: oppressor.py
         paced = PacedSteer() if cfg.detector_mode == REQUIEM_MODE else None     # slow, even clicks: requiem.py
         parry_t = 0.0                           # special key (right button) down since
@@ -441,12 +480,13 @@ class FischEngine:
         twin = TwinReel(cfg) if cfg.detector_mode == WAR_MODE else None     # two reels at once: waraxe.py
         # second look while reeling: beams / flashes (Seraphic's Divine Judgement, Voyager...)
         # light up the track and shake the screen, which the strict detector rejects
-        vision_loose = None if pinion or lemon or lull or stellar else ReelVision(require_dark=False)
+        custom = cfg.detector_mode == CUSTOM_MODE         # only the picked colours count
+        vision_loose = None if pinion or lemon or lull or stellar or custom else ReelVision(require_dark=False)
         # fresh strict detector (no lock) for when the locked band loses the bar - e.g. the
         # minigame sliding into place at the start of a reel; it re-locks on the right spot
         vision_relock = None if pinion or lull or stellar else self._new_vision()
         # follows the reel through slashes, gifts and a see-through bar (Krampus-Kutter ...)
-        steady = None if pinion or lemon or lull or stellar else SteadyReel(cfg.detector_mode in RESIZES)     # (Lemonade's bar keeps changing size)
+        steady = None if pinion or lemon or lull or stellar or custom else SteadyReel(cfg.detector_mode in RESIZES)     # (Lemonade's bar keeps changing size)
         # These four read nothing but their own reel. With another rod in hand (auto-equip off, or the
         # rod isn't in the bag) a normal one comes up: read that one the normal way.
         own_only = (pinion, lemon, lull, stellar)
@@ -454,6 +494,11 @@ class FischEngine:
         spare = ReelVision() if any(own_only) else None
         spare_on, spare_ok = False, False       # it reads this reel; it has read a whole one
         seen_w: Optional[float] = None          # bar size of the last whole reel
+        unseen = 0                              # bites in a row without a reel in sight
+        reel_read = False                       # the last bite's reel was read: it is where it is looked for
+        # rods with a reel of their own: auto scale knows only the plain one
+        fit_auto = type(vision) is ReelVision and twin is None
+        self._scales = 0
         reel_w = 0.0
         checked = preview                       # looked for a reel that is on already at the start
         peek_t: Optional[float] = None
@@ -466,6 +511,7 @@ class FischEngine:
         dry_casts = 0
         recast_msg = "Recasting..."
         item_t = -1e9
+        self.totems = totems = TotemRunner(cfg) if getattr(cfg, "totem_auto", False) else None
         prepped = False
         strict_w: Optional[float] = None       # last bar width the strict detector saw
         strict_cols = None                      # last track columns the strict detector saw
@@ -597,6 +643,17 @@ class FischEngine:
                     self._use_timed_item(sct, rect)
                     if self._stop.is_set():
                         break
+            if state == BotState.CASTING and totems is not None:
+                t = time.perf_counter()
+                totems.step(self, sct, rect)
+                if self._stop.is_set():
+                    break
+                if time.perf_counter() - t > 0.3 and self._reel_showing(sct, rect, every=True):
+                    vision.reset()                                 # a fish bit meanwhile: reel, don't cast
+                    state, state_t = BotState.WAITING, time.perf_counter()
+                    peek_t = state_t
+                    confirm, no_meter, line_out = 0, False, True
+                    continue
             ua = int(getattr(cfg, "unstick_after", 0) or 0)
             if state == BotState.CASTING and ua and dry_casts >= ua:
                 dry_casts = 0
@@ -652,9 +709,17 @@ class FischEngine:
                 line_out = False
                 continue
 
+            catches = self._count(self.judge.poll())
+            if cfg.max_catches and catches - catches0 >= cfg.max_catches and state != BotState.REELING:
+                self._set(message=f"Done - {catches - catches0} catches")
+                break
             # ------------------------------------------------ RECAST DELAY
             if state == BotState.RECAST_DELAY:
                 self._set(state=state, message=recast_msg)
+                if cfg.max_catches and self.judge.busy:       # was that the last one?
+                    if not self._sleep(0.05):
+                        break
+                    continue
                 wait = cfg.recast_delay_sec if cfg.perfect_cast else quick.wait(
                     cfg.recast_delay_sec, bool(getattr(cfg, "quick_cast", False)))
                 if not self._sleep(wait):
@@ -895,6 +960,8 @@ class FischEngine:
                         steady = SteadyReel()
                     reel_w = bw
                     peek_t = None
+                    if self._scaler is not None:
+                        self._scaler.stop()
                     self._exit_nav()
                     ensure_roblox_cast_ready(rect)
                     mouse_up()
@@ -915,7 +982,7 @@ class FischEngine:
                     beat.reset()
                     if parry is not None:
                         parry.reset()
-                    dry_casts = 0
+                    dry_casts = unseen = 0
                     cast_retries = 0
                     loose_hits = 0
                     strict_w = float(det.bar_width) if det.bar_width is not None else None
@@ -935,6 +1002,7 @@ class FischEngine:
                     peek_t = None                         # it wasn't a reel: start as usual
                     state, state_t = BotState.CASTING, now
                     continue
+                latest = float(cfg.wait_timeout_sec) + 8.0
                 mode = cfg.auto_shake_mode
                 if mode == "enter":
                     if elapsed >= 0.45 and now - last_shake_tap >= cfg.shake_interval_sec:
@@ -976,10 +1044,19 @@ class FischEngine:
                                 shake_last_t = now
                     except Exception:
                         pass
+                # first reel, or the last one was not seen: when the usual place stays empty, look for it at once
+                if fit_auto and not reel_read and confirm == 0 and elapsed >= 1.0 and (
+                        now - shake_last_t >= 0.8 if shake_seen_t is not None else elapsed >= 4.0):
+                    self._find_scale()
+                fitting = self._fitting and elapsed < latest
                 if shake_seen_t is not None and now - shake_last_t >= self.SHAKE_GONE_RECAST \
-                        and not vr.present:
+                        and not vr.present and not fitting:
                     self._exit_nav()
                     recast_msg = "Instant catch / no minigame - recasting"
+                    unseen += 1
+                    reel_read = False
+                    if unseen >= 2 and fit_auto:
+                        self._find_scale()
                     dry_casts = 0                     # the rod is out and working
                     state, state_t = BotState.RECAST_DELAY, now
                     continue
@@ -998,10 +1075,11 @@ class FischEngine:
                     continue
 
                 timeout = float(cfg.wait_timeout_sec)
-                if elapsed >= timeout:
+                if elapsed >= timeout and not fitting:
                     self._exit_nav()
                     self._set(message="No bite - recasting")
                     dry_casts += 1
+                    reel_read = False
                     state, state_t = BotState.CASTING, now
                     continue
                 self._set(state=state, fps=fps, roblox_found=True, detection=det,
@@ -1017,6 +1095,7 @@ class FischEngine:
                 if vr.present:
                     last_seen = now
                 gone = now - last_seen
+                self.judge.peek(rect, gone >= 0.1)
                 lost_after = self.LOST_AFTER
                 if progress is not None and 0.35 <= progress < 0.95:
                     lost_after = 1.4                  # mid-reel: a flash, not the end
@@ -1028,26 +1107,21 @@ class FischEngine:
                     dur = last_seen - reel_start
                     recent = [pp for tt, pp in prog_hist if tt >= last_seen - 1.0]
                     best_p = max(recent) if recent else progress
-                    caught = (best_p >= 0.5) if best_p is not None else (dur >= 1.0)
+                    # None = no idea; only the game's own text can tell then
+                    caught = (best_p >= 0.5) if best_p is not None else None
                     prog_hist.clear()
-                    with self._lock:
-                        if dur < 0.6 and not caught:
-                            pass                      # blip, not a real reel
-                        elif caught:
-                            self._telemetry.catches += 1
-                        else:
-                            self._telemetry.lost += 1
-                        catches = self._telemetry.catches
+                    if dur >= 0.6 or caught:              # else a blip, not a real reel
+                        catches = self._count(self.judge.open(rect, caught))
+                    caught = None if self.judge.busy else caught
                     self._write_csv(csv_rows)
                     self._set(holding_mouse=False, detection=DetectionResult(),
-                              message="Caught!" if caught else "Fish got away")
-                    if cfg.max_catches and catches - catches0 >= cfg.max_catches:
-                        self._set(message=f"Done - {catches - catches0} catches")
-                        break
-                    recast_msg = "Caught! Recasting..." if caught else "Fish got away - recasting"
+                              message="Caught!" if caught else "Fish got away" if caught is False
+                              else "Reel over, checking the catch")
+                    recast_msg = "Caught! Recasting..." if caught else "Fish got away - recasting" \
+                        if caught is False else "Reel over - recasting"
                     state, state_t = BotState.RECAST_DELAY, now
                     if dur >= 1.0:
-                        seen_w = reel_w
+                        seen_w, reel_read = reel_w, True
                     if spare_on:                          # the preset's own reel may come next
                         spare_ok, spare_on = spare_ok or dur >= 1.0, False
                         pinion, lemon, lull, stellar = own_only
@@ -1184,7 +1258,8 @@ class FischEngine:
                                 ctrl.notify_watchdog_reclick(now, pinned)   # inverted controls
                     if len(csv_rows) < 20000:
                         csv_rows.append((round(now - reel_start, 4), det.fish_x, det.bar_left,
-                                         det.bar_right, int(self._mouse_is_down), int(vr.present)))
+                                         det.bar_right, int(self._mouse_is_down), int(vr.present),
+                                         None if progress is None else round(progress, 3)))
                 else:
                     # minigame flickered out: keep the last input briefly, then let go
                     if paced is not None and paced.held:
@@ -1495,6 +1570,7 @@ class FischEngine:
         return LemonVision() if mode == LEMON_MODE else LullabyVision() if mode == "lullaby" \
             else HalibutVision() if mode == "halibut_harpoon" \
             else SkinVision(mode) if mode in SKINS \
+            else CustomVision(self.config.custom_rod) if mode == CUSTOM_MODE \
             else StellarVision() if mode == STELLAR_MODE \
             else ReelVision()
 
@@ -1722,7 +1798,7 @@ class FischEngine:
                     pass
             with open(self.debug_dir / f"{time.strftime('%H%M%S')}_reel.csv", "w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["t", "fish", "bar_l", "bar_r", "hold", "seen"])
+                w.writerow(["t", "fish", "bar_l", "bar_r", "hold", "seen", "progress"])
                 w.writerows(rows)
         except Exception:
             pass
